@@ -1,0 +1,50 @@
+{
+ "name": "标题截图大字",
+ "参考图": "IMG_7341（2027年高考物理模型专练）",
+ "说明": "目录页：顶部黑色粗标题+蓝色荧光，中间一张带阴影的文件截图卡片，右下一行红色大字（更新/赠送/卖点）。",
+ "变量": {
+  "title": "标题，可带标记",
+  "shot": "截图路径（shots/xxx.png）",
+  "big": "右下红色大字",
+  "shot_h": "截图卡片高度（默认 820）"
+ },
+ "bg": "#ffffff",
+ "elements": [
+  {
+   "kind": "text",
+   "t": "[$title]{hl-blue}",
+   "x": 60,
+   "y": 120,
+   "w": 1122,
+   "size": 92,
+   "font": "hei",
+   "align": "center"
+  },
+  {
+   "kind": "shot",
+   "src": "$shot",
+   "x": 110,
+   "y": 300,
+   "w": 1022,
+   "h": "$shot_h",
+   "fit": "contain",
+   "pos": "top center",
+   "shadow": true,
+   "radius": 6,
+   "border": 14,
+   "border_color": "#ffffff"
+  },
+  {
+   "kind": "text",
+   "t": "$big",
+   "x": 420,
+   "y": 1450,
+   "w": 780,
+   "size": 80,
+   "font": "hei",
+   "color": "#c0352b",
+   "align": "right",
+   "spacing": ".06em"
+  }
+ ]
+}

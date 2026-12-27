@@ -1,0 +1,10 @@
+{
+  "feishu": {
+    "说明": "上传目标：飞书多维表格。复制成 <工作区>/config.local.json 再填：base_token / table_id / view_id 取自表格链接，fields 用 lark-cli base +field-list 查。表里需有 标题、正文、标签（文本）和 图片（附件）四个字段。",
+    "domain": "https://你的租户.feishu.cn",
+    "base_token": "",
+    "table_id": "",
+    "view_id": "",
+    "fields": {"标题": "", "正文": "", "标签": "", "图片": ""}
+  }
+}

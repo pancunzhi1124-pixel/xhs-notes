@@ -1,0 +1,57 @@
+{
+ "_说明": "批注手写字体（已用 fontTools 修好可被 Chrome 加载）。sa=size-adjust(%)，ls=字距px，sk=描边px。授权：01、11 标商免待核原作者；09、14、16、26 网店打包，商用前确认授权。",
+ "01": {
+  "name": "云游体",
+  "file": "fonts/01_yunyou.ttf",
+  "style": "可爱圆润",
+  "sa": 102,
+  "ls": 0.5,
+  "sk": 0.35,
+  "use": "K12 低年级、可爱风、封面标题"
+ },
+ "09": {
+  "name": "字体管家青葱",
+  "file": "fonts/09_qingcong.ttf",
+  "style": "笔记手写",
+  "sa": 104,
+  "ls": -0.5,
+  "sk": 0.7,
+  "use": "学霸笔记、资料分析、横线本（默认）"
+ },
+ "11": {
+  "name": "瑞美加张清平硬笔楷书",
+  "file": "fonts/11_zhangqingping-kai.ttf",
+  "style": "硬笔楷书",
+  "sa": 114,
+  "ls": -3,
+  "sk": 0.55,
+  "use": "卡片、案例汇编、作文素材"
+ },
+ "14": {
+  "name": "于洪亮钢笔楷书",
+  "file": "fonts/14_yuhongliang-kai.ttf",
+  "style": "硬笔楷书",
+  "sa": 100,
+  "ls": 0,
+  "sk": 0.5,
+  "use": "文言文、古诗、背诵默写"
+ },
+ "16": {
+  "name": "腾祥铚谦钢笔简",
+  "file": "fonts/16_tengxiang-zhiqian.ttf",
+  "style": "硬笔楷书",
+  "sa": 100,
+  "ls": 0,
+  "sk": 0.4,
+  "use": "思维导图、公式速记表"
+ },
+ "26": {
+  "name": "田英章硬笔楷书",
+  "file": "fonts/26_tianyingzhang-kai.ttf",
+  "style": "硬笔楷书",
+  "sa": 100,
+  "ls": 0,
+  "sk": 0.5,
+  "use": "练字感、字帖风、错题本"
+ }
+}

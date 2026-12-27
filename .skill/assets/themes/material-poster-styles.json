@@ -1,0 +1,18 @@
+{
+ "name": "资料大字报对标样式",
+ "_出处": "M54 references/material/layout.md 2.1 原文；用在 poster 的 封面参数",
+ "样式": {
+  "7352 点阵 + 每行黄条": "`bg: dotgrid` `font: heavy` 每行 `[…]{bar-yellow}` `line_gap: 56`",
+  "7353 米白 + 下划线 / 色块 / 波浪线": "`bg: ivory` `font: heavy` 首行 `{ul-orange}`、次行 `{hl-yellow}`、末行 `{wave-orange}`",
+  "7355 点阵 + 宋体特粗 + 笔刷": "`bg: dotgrid` `font: songheavy` `size: 250` 第二行 `{brush-yellow}`",
+  "7394 白底特黑 + 关键词浅蓝圆角色块（道法）": "`bg: plain` `font: heavy` `size: 215` `margin: 44` 关键词 `[…]{rbox-blue}`（`rbox-*` = 浅色圆角色块、黑字）",
+  "7398 白底宋体特粗 + 蓝荧光条 + 红波浪线（道法）": "`bg: plain` `font: songheavy` 第二行 `{bar-blue}`、第三行 `{wave-red}`",
+  "7399 红笔一整圈 + 宋体 + 😭（道法）": "`bg: plain` `font: songheavy` `deco: ring` `margin: 140` `size: 112`，三行、关键词 `{red}`",
+  "7395 白底教材封面居上 + 黄底红字框 + NEW 角标（道法）": "`free`：`img` 教材封面 + 三行 `text` + 黑 / 黄两层 `rect` 做描边框，见 七上道法项目 batch.json 笔记07",
+  "7410 浅绿底宋体 + 首行红字 + 绿荧光（生物）": "`bg: mint` `font: songheavy` 首行 `{red}`、数字卖点 `{hl-grass}`",
+  "7411 方格 + 粉色圆角块 + 黄波浪线（生物）": "`bg: grid` `font: hei` 关键词 `{rbox-pink}`、一行 `{wave-yellow}`",
+  "7412 白底宋体特粗 + 淡绿笔刷（生物）": "`bg: plain` `font: songheavy` `size: 230` 第二行 `{brush-green}`",
+  "7414 白底特黑 + 青色荧光条 + 红波浪线（生物）": "`bg: plain` `font: heavy` 首行 `{bar-cyan}`、第三行 `{wave-red}`",
+  "7396 / 7397 手写实拍照做底（道法）": "`photo`，`src` 用用户自己的实拍照；7396 = `stroke` 大字 + `table`，7397 = `bluebox` 两行字"
+ }
+}

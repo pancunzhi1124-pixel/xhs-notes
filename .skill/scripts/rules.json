@@ -1,0 +1,33 @@
+{
+ "_说明": "规则里的数值和词表（qa.py 读这里；出图脚本里的原值保持不变，两边数值必须一致）。编号见 references/rules-index.md。改这里 = 改规则，必须用户点头并记进清单和 CHANGELOG.md。",
+ "material": {
+  "title_len": [10, 20],
+  "_title_len": "S01（build.py check_note）",
+  "body_len": [40, 200],
+  "_body_len": "S02",
+  "banned": ["姐妹们", "家人们", "宝子们", "私信", "私我", "扣1", "加V", "+V", "vx", "VX", "微信", "主页", "评论区领", "免费领", "最全", "第一", "绝对", "100%"],
+  "_banned": "S03（build.py BANNED，原样）",
+  "images": [12, 18],
+  "_images": "S04 / M28",
+  "cover_size": [2484, 3312],
+  "_cover_size": "M44 / S05",
+  "doc_extreme_words": ["最全", "第一", "绝对", "100%", "保过", "必考原题"],
+  "_doc_extreme_words": "M68 文案规范 1.4（文档规则，qa 只报警告；脚本词表维持现状，见清单 X3）",
+  "doc_bookish_words": ["此外", "同时", "综上"],
+  "_doc_bookish_words": "M73 文案规范 4",
+  "ann_empty_words": ["内容丰富", "干货满满", "超实用", "建议收藏", "点赞关注", "点赞收藏"],
+  "_ann_empty_words": "M62 文案规范 6（❌ 空话）"
+ },
+ "ppt": {
+  "title_len": [18, 20],
+  "_title_len": "S15 / P32",
+  "body_len_check": [60, 220],
+  "paras_check": [3, 5],
+  "_check": "S16（build_batch.py 校验底线，原样）",
+  "body_len_doc": [80, 150],
+  "paras_doc": [3, 4],
+  "_doc": "P39 文案规范 四（写作标准，qa 报警告；见清单 X2）",
+  "doc_banned_words": ["谁懂啊", "家人们", "绝了", "我不允许还有人不知道", "封神", "疯了", "爆了", "无敌", "狠狠", "最新", "引流", "宝妈", "谈钱", "私我", "扣1", "找我领"],
+  "_doc_banned_words": "P37 文案规范 三.3 禁止项中可按字面查的部分"
+ }
+}
