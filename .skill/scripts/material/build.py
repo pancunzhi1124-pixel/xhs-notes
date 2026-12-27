@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import compat  # noqa: E402  跨平台：找浏览器、没有 poppler 时用 pypdfium2
 from prepare import is_ad, load_inventory, page_png  # noqa: E402
 from paths import project  # noqa: E402
+from material.limits import check_images, resolved as load_template  # noqa: E402
 
 for _st in (sys.stdout, sys.stderr):   # Windows 控制台 / 管道默认 GBK：统一输出 UTF-8，打印 ✅ ❌ 不报错
     try:
@@ -45,7 +46,7 @@ SKILL = Path(__file__).resolve().parent.parent.parent
 FONTS = json.loads((SKILL / "assets" / "fonts.json").read_text(encoding="utf-8"))
 CHROME = None   # 渲染浏览器：compat.find_browser()（Mac 原来的 Chrome 路径排第一）
 W, H = 1242, 1656          # CSS 画布（3:4）；出图 ×scale（默认 2 → 2484×3312）
-MAX_IMAGES = 18
+
 
 # ---------------------------------------------------------------- 颜色 / 字体
 COLORS = {
@@ -753,38 +754,6 @@ def t_retype(spec, ctx):
     </style>{hdr}<div class="body autofit" data-min="18" data-max="{spec.get('max_size', 40)}">{body_html(spec['body'])}</div>"""
 
 
-def subst(obj, vars_):
-    """模板变量：字符串里的 $名字 换成 vars 里的值（整串就是 $名字 时可换成列表 / 数字）。"""
-    if isinstance(obj, str):
-        if obj.startswith("$") and obj[1:] in vars_:
-            return vars_[obj[1:]]
-        for k, v in vars_.items():
-            obj = obj.replace("$" + k, str(v))
-        return obj
-    if isinstance(obj, list):
-        return [subst(x, vars_) for x in obj]
-    if isinstance(obj, dict):
-        return {k: subst(v, vars_) for k, v in obj.items()}
-    return obj
-
-
-def load_template(spec):
-    if not spec.get("template"):
-        return spec
-    tdir = SKILL / "assets" / "templates"
-    tp = tdir / f"{spec['template']}.json"
-    if tp.exists():
-        tpl = json.loads(tp.read_text(encoding="utf-8"))
-    else:   # 按模板里的 "name"（中文名）找
-        tpl = next((t for t in (json.loads(f.read_text(encoding="utf-8")) for f in sorted(tdir.glob("*.json")))
-                    if t.get("name") == spec["template"]), None)
-        if tpl is None:
-            raise SystemExit(f"❌ 没有模板 {spec['template']}（ls {tdir}）")
-    merged = {k: v for k, v in tpl.items() if not k.startswith("_") and k not in ("name", "参考图", "说明", "变量")}
-    merged.update({k: v for k, v in spec.items() if k not in ("template", "vars")})
-    return subst(merged, spec.get("vars", {}))
-
-
 def t_free(spec, ctx):
     """自由排版（对标复刻用）：按坐标摆放文字 / 资料图 / 截图 / 色块。坐标单位 CSS px，画布 1242×1656。"""
     spec = load_template(spec)
@@ -1131,7 +1100,7 @@ BANNED = ["姐妹们", "家人们", "宝子们", "私信", "私我", "扣1", "�
 
 
 def check_note(i, note, inv):
-    """文案规范（references/material/copywriting.md）：标题 ≤20 字；正文一小段 40–200 字、不导流；标签 10 个；图 12–18 张。"""
+    """文案规范（references/material/copywriting.md）：标题 ≤20 字；正文一小段 40–200 字、不导流；标签 10 个；含首图共 1–5 张。"""
     errs = []
     t = note.get("标题", "")
     if not 10 <= len(t) <= 20:
@@ -1145,15 +1114,12 @@ def check_note(i, note, inv):
     tags = [x for x in note.get("标签", "").split("#") if x.strip()]
     if len(tags) != 10:
         errs.append(f"标签 {len(tags)} 个（要 10 个）")
-    n = len(note.get("images", []))
-    lo = note.get("min_images", 12)
-    if not lo <= n <= MAX_IMAGES:
-        errs.append(f"图片 {n} 张（要 {lo}–{MAX_IMAGES} 张）")
+    errs.extend(check_images(note))
     return [f"笔记{i:02d}：{e}" for e in errs]
 
 
 def preview(paths, out):
-    cols, cw = 6, 300
+    cols, cw = len(paths), 300
     ims = [Image.open(p).convert("RGB") for p in paths]
     ch = max(round(cw * im.height / im.width) for im in ims)   # 3:4 和 A4 混排：格子按最高的算，各自贴顶
     rows = (len(ims) + cols - 1) // cols
@@ -1170,13 +1136,6 @@ def build(batch_path, only=None, imgs=None):
     batch = json.loads(batch_path.read_text(encoding="utf-8"))
     inv = load_inventory(root)
     ctx = {"root": root, "inv": inv, "style": batch.get("style", {}), "scale": batch.get("scale", 2)}
-    errs = []
-    for i, note in enumerate(batch["notes"], 1):
-        errs += check_note(i, note, inv)
-    if errs:
-        print("❌ 文案 / 张数校验没过：\n  " + "\n  ".join(errs))
-        if not batch.get("ignore_checks"):
-            sys.exit(1)
     uploaded = {}
     for log_name, label in (("上传记录.json", "飞书"), ("工作台上传记录.json", "工作台")):
         lp = root / log_name
@@ -1195,6 +1154,16 @@ def build(batch_path, only=None, imgs=None):
         selected.add(i)
     if not selected:
         return
+    # 只校验本次出图的篇目。历史大批次可留在原项目里。
+    errs = []
+    for i in sorted(selected):
+        note = batch["notes"][i-1]
+        if batch.get("ignore_checks"):
+            errs.extend(f"笔记{i:02d}：{e}" for e in check_images(note))
+        else:
+            errs += check_note(i, note, inv)
+    if errs:
+        sys.exit("❌ 文案 / 张数校验没过：\n  " + "\n  ".join(errs))
     memory = Batch(root, "material", batch, selected, imgs)
     with memory.stage() as staging:
         jobs = []
@@ -1221,6 +1190,10 @@ def build(batch_path, only=None, imgs=None):
             nd = staging / f"笔记{i:02d}"
             pngs = sorted(nd.glob("[0-9][0-9].png"))
             preview(pngs, nd / "预览.jpg")
+    if imgs:
+        if memory.todo:
+            print(f'下一步：对修订版单独执行 run.py qa "{memory.revision}" 和 deliver。')
+        return
     ledger = root / "记录.json"
     previous = json.loads(ledger.read_text(encoding="utf-8")) if ledger.exists() else []
     record = {r["笔记"]:r for r in previous if (root / r["笔记"] / "01.png").exists()}
@@ -1250,6 +1223,9 @@ if __name__ == "__main__":
         root = project(a[a.index("--root") + 1]) if "--root" in a else Path(a[1]).resolve().parent
         ctx = {"root": root, "inv": load_inventory(root) if (root / "inventory.json").exists() else {"docs": [], "tree": []},
                "style": spec.pop("_style", {}), "scale": spec.pop("_scale", 2)}
+        issues = check_images({"images": [spec]})
+        if issues:
+            sys.exit("；".join(issues))
         print(render(spec, ctx, Path(a[2]).resolve()))
         sys.exit()
     only = parse_list(a[a.index("--only") + 1]) if "--only" in a else None

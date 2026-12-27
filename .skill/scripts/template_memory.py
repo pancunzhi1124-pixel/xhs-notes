@@ -9,6 +9,7 @@ import tempfile
 
 from cloud_index import Cloud
 import paths
+import content_memory as content
 from source_identity import identify
 from template_layouts import catalog, keys
 from visual_codes import check_colors, details, link, VISUAL
@@ -25,6 +26,8 @@ def remember(project, info):
     # Only a local convenience pointer. Never send this object to Cloud.
     LAST.parent.mkdir(parents=True, exist_ok=True)
     data = dict(sources=info["sources"], route=info["route"], project=str(Path(project).resolve()) if project else "")
+    if info.get("each"):
+        data["each"] = True
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=LAST.parent, delete=False) as f:
         json.dump(data, f, ensure_ascii=False)
     os.replace(f.name, LAST)
@@ -59,6 +62,8 @@ def project_source(root, route):
 def describe(route, key, records, count=0):
     lib = catalog(route)
     used = records.get(key, set())
+    content.describe(used)
+    used = {v for v in used if not v.startswith(content.META)}
     if route == "ppt":
         from ppt_visual import label
         layouts = sorted(k for k in used if k.startswith(("p","g")))
@@ -97,20 +102,34 @@ class Batch:
         self.source = project_source(root, route)
         self.cloud = cloud or Cloud()
         self.partial = partial
+        self.draft = draft
+        self.content, self.plans = {}, {}
+        self.route = route
+        self.batch = batch
+        self.root = root
         self.todo, self.additions, seen = {}, set(), {}
         used = self.cloud.read().get(self.source, set())
         lib = catalog(route)
         if route == "ppt":
             import ppt_visual
+            from ppt.sequence import plan_images
             slides, ratio = ppt_visual.load_slides(root, batch)
-            if draft:
-                describe(route, self.source, {self.source:used})
+        if draft:
+            describe(route, self.source, {self.source:used})
         for i, note in enumerate(batch["notes"],1):
             if selected is not None and i not in selected:
                 continue
             if route == "ppt":
                 try:
-                    ids = ppt_visual.design(root, batch, note, slides, ratio, draft)
+                    images = plan_images(root, batch, dict(note, _doc_offset=i-1), len(slides))
+                    from ppt.preflight import outline
+                    agreed = batch.get("approved_pages",{}).get(str(i))
+                    if agreed is not None and agreed!=outline(images):
+                        raise ValueError("配套或 PPT 图序与已核对的规划不一致，请先复核并更新规划。")
+                    self.plans[i] = images
+                    ids = ppt_visual.design(root, batch, dict(note, images=images), slides, ratio, draft)
+                    primary = next((v[2:8] for v in ids if VISUAL.fullmatch(v)),None)
+                    primary = next((v for v in sorted(ids) if link(v)==primary),sorted(ids)[0])
                 except (KeyError, ValueError, IndexError, OSError) as e:
                     raise SystemExit(f"笔记{i:02d} 排版或装饰不完整：{e}")
                 for k in ids:
@@ -123,7 +142,18 @@ class Batch:
                     elif k.startswith("y1"):
                         lib[k] = "相同的素材取色"
             else:
+                from material.limits import check_images
+                from template_layouts import template
+                issues = check_images(note)
+                if issues:
+                    raise SystemExit(f"笔记{i:02d}："+"；".join(issues))
+                images = note["images"]
                 ids = keys(route, note)
+                primary = template(route,images[0])
+                shape = content.book_shape(images[0])
+                if shape:
+                    ids.add(shape)
+                    lib[shape] = "相同图幅的书封与内页结构"
             for k in sorted(ids):
                 if k in seen:
                     raise SystemExit(f"同批模板重复：笔记{seen[k]:02d}和笔记{i:02d}均用 {lib.get(k,k)}。")
@@ -150,11 +180,23 @@ class Batch:
             else:
                 check_colors(used | self.additions, ids)
                 self.additions.update(ids)
+            try:
+                meta = content.collect(root, route, note, images, primary)
+            except (ValueError, OSError, SystemExit) as exc:
+                raise SystemExit(f"笔记{i:02d} {exc}")
+            if not partial:
+                if folder.exists():
+                    raise SystemExit(f"{folder.name} 已有成品。请在新项目或规划表末尾生成，保留旧图。")
+                content.verify(used | self.additions, meta)
+                self.additions.update(meta)
+            self.content[i] = (primary, meta)
             self.todo[i] = token
 
     @contextmanager
     def stage(self):
         """Render privately. A failed render or a lost race publishes no pictures."""
+        if self.draft:
+            raise SystemExit("预检不会出图或写入私有索引。")
         self.out.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.out, prefix=".render-") as tmp:
             tmp = Path(tmp)
@@ -170,18 +212,25 @@ class Batch:
                 for name in ("01.png", "预览.jpg", "note.json"):
                     if not (folder/name).is_file() or not (folder/name).stat().st_size:
                         raise SystemExit(f"{folder.name} 缺少 {name}，未记入。")
+                primary, meta = self.content[i]
+                if not self.partial and not any(v.startswith(("c1","z1")) for v in meta | set(token["keys"])):
+                    self.additions.add(content.sampled(primary, folder/"01.png"))
                 (folder/RECEIPT).write_text(json.dumps(token), encoding="utf-8")
+            for i in self.todo:
+                if not self.partial and (self.out / f"笔记{i:02d}").exists():
+                    raise SystemExit("目标已存在，请另建项目。旧图已保留。")
             if self.additions:
                 self.cloud.add({self.source:self.additions})
-            for i in self.todo:
+            target = self.out
+            if self.partial and self.todo:
+                target = Path(tempfile.mkdtemp(prefix="修订版_", dir=self.out))
+                print("原图保留，修订版另存于", target)
+            if self.partial and self.todo:
+                self.revision = target
+                selected = [self.batch["notes"][i-1] for i in self.todo]
+                shutil.copyfile(self.root/"project.json", target/"project.json")
+                (target/"batch.json").write_text(json.dumps(dict(self.batch, notes=selected),
+                    ensure_ascii=False,indent=1),encoding="utf-8")
+            for index, i in enumerate(self.todo,1):
                 folder = tmp / f"笔记{i:02d}"
-                dest = self.out / folder.name
-                if not dest.exists():
-                    folder.rename(dest)
-                    continue
-                incoming = {p.name for p in folder.iterdir()}
-                for f in folder.iterdir():
-                    os.replace(f, dest/f.name)
-                for png in dest.glob("[0-9][0-9].png"):
-                    if not self.partial and png.name not in incoming:
-                        png.unlink()
+                folder.rename(target / (f"笔记{index:02d}" if self.partial else folder.name))

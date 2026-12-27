@@ -193,9 +193,28 @@ def main(a):
     else:
         batch = {k: v for k, v in old.items() if k != "notes"} or {"scale": 2, "style": {"hand": "09", "hl": "yellow"}}
         batch["notes"] = [material_note(r, i) for i, r in enumerate(rows, 1)]
+    for row, note in zip(rows, batch["notes"]):
+        for col, key in (("主推主题","topic"), ("主推页","focus_page")):
+            if cell(row,col):
+                note[key] = cell(row,col)
+        if route == "material":
+            if cell(row,"原封面"):
+                note["images"][0]["cover_ref"] = cell(row,"原封面")
+            if cell(row,"配色"):
+                note["colors"] = [v for v in re.split(r"[，、,\s]+", cell(row,"配色")) if v]
+            if cell(row,"品类"):
+                note["category"] = cell(row,"品类")
     from template_memory import Batch
     draft = "--check" in a
-    Batch(proj, route, batch, draft=draft)
+    batch.pop("approved_pages",None)
+    checked = Batch(proj, route, batch, draft=draft)
+    if route == "ppt":
+        from ppt.preflight import outline, report
+        plan = report(proj, batch, checked.plans)
+        print(plan)
+        if not draft:
+            batch["approved_pages"] = {str(i):outline(ims) for i,ims in checked.plans.items()}
+            (proj/"配套排版.md").write_text(plan, encoding="utf-8")
     if draft:
         print("预检通过。未生图、未写 batch.json、未占用模板。")
         return

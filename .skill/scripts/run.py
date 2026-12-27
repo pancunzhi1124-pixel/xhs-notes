@@ -4,13 +4,13 @@
   run.py setup                         装依赖、建工作区、装 Claude Code 快捷指令、自检
   run.py doctor                        环境自检（缺什么、怎么补）
   run.py prefs [--set k=v] [--add-root <老项目目录>]   查看 / 修改用户偏好
-  run.py new <资料或PPT>... [--route material|ppt] [--name 名称]
+  run.py new <资料或PPT>... [--route material|ppt] [--each] [--name 名称]
                                        建项目 + 入库：自动判断路线；资料 → 盘点；PPT → 转图 + 配套资料 + 总览
   run.py facts <项目>                  核对《资料卡.md》里卖点的数字能不能在资料文字里找到
-  run.py plan <项目> [--check]         规划表.csv → batch.json，--check 只查尺寸和配色
+  run.py plan <项目> [--check]         规划表.csv → batch.json，--check 只预检，不占用模板或内容记录
   run.py build <项目> [--only 3,5] [--img 1,4]   出图（按路线调用原出图脚本）
   run.py qa <项目>                     质检，写《质检报告.md》
-  run.py deliver <项目>                汇总交付：每篇标题 / 正文 / 标签 / 张数 + 封面总览
+  run.py deliver <项目...> [--only 1,3] [--source 原目录] [--root 输出根]  质检后按源顺序交付新目录
   run.py more <项目>                   补笔记前：列出用过的封面类型、角度、资料页、标题
   run.py upload feishu <项目> [--dry-run|--replace 1,4|--update-text 1,3]
   run.py upload workbench <项目>       生成工作台上传清单（实际上传由 agent 按 工作台上传.md 调流量蜂 MCP）
@@ -45,6 +45,7 @@ sys.path.insert(0, str(SKILL / ".deps"))
 PY = sys.executable
 PYCMD = "python" if os.name == "nt" else "python3"   # 给用户 / AI 看的命令写法
 PPT_EXT = {".pptx", ".ppt", ".key"}
+WORD_EXT = {".docx", ".doc", ".wps"}
 DOC_EXT = {".pdf", ".docx", ".doc", ".wps", ".xls", ".xlsx"}
 IMG_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 MAT_WORDS = ("教案", "逐字稿", "讲稿", "说课稿", "发言稿")           # P04
@@ -285,6 +286,10 @@ def img_landscape(f):
         return False
 
 
+def natural(path):
+    return [int(s) if s.isdigit() else s.casefold() for s in re.split(r"(\d+)", str(path))]
+
+
 def list_files(inputs):
     out = []
     for i in inputs:
@@ -292,7 +297,7 @@ def list_files(inputs):
         if p.is_file():
             out.append(p)
         elif p.is_dir():
-            out += [f for f in sorted(p.rglob("*")) if f.is_file() and not any(x.startswith((".", "_")) for x in f.relative_to(p).parts)]
+            out += [f for f in sorted(p.rglob("*"), key=natural) if f.is_file() and not any(x.startswith((".", "_")) for x in f.relative_to(p).parts)]
     return out
 
 
@@ -352,14 +357,22 @@ def ppt_name(stem):
 def ppt_sources(inputs):
     """P04：主 PPT 优先图片版 PDF，其次 .pptx；教案 / 逐字稿等是配套资料（有 PDF 用 PDF）；图片素材文件夹、.md 跳过。"""
     files = [f for f in list_files(inputs) if f.suffix.lower() != ".md" and "图片素材" not in str(f)]
-    mats, main = {}, []
+    files = [f for f in files if not f.name.startswith("~$")]
+    mats, main, companions = {}, [], {}
+    word_stems = {f.with_suffix("") for f in files if f.suffix.lower() in WORD_EXT}
+    decks = {f.with_suffix("") for f in files if f.suffix.lower() in PPT_EXT}
     for f in files:
-        w = next((w for w in MAT_WORDS if w in f.name), None)
-        if w:
-            if f.suffix.lower() == ".pdf" or w not in mats:
-                mats[w] = f
-        elif f.suffix.lower() in PPT_EXT | {".pdf"}:
+        ext = f.suffix.lower()
+        label = next((w for w in MAT_WORDS if w in f.name), None)
+        stem = f.with_suffix("")
+        if ext in PPT_EXT or (ext == ".pdf" and (stem in decks or (not label and stem not in word_stems))):
             main.append(f)
+        elif ext in WORD_EXT or (ext in DOC_EXT and (label or stem in word_stems)):
+            # Pair only a Word file and its own export. Preserve all distinct files of one kind.
+            if stem not in companions or ext == ".pdf":
+                companions[stem] = (label or "配套", f)
+    for i, (label, f) in enumerate(companions.values(), 1):
+        mats[f"{i:02d}_{label}"] = f
     if not main:
         imgs = [Path(i) for i in inputs if Path(i).is_dir() and any(x.suffix.lower() in IMG_EXT for x in Path(i).iterdir())]
         return (imgs[0] if imgs else None), mats, files
@@ -374,6 +387,7 @@ def memory(a):
     parser = argparse.ArgumentParser(description="查询私有模板记忆，不写入")
     parser.add_argument("source", nargs="?")
     parser.add_argument("--route", choices=["ppt","material"])
+    parser.add_argument("--each", action="store_true")
     parser.add_argument("--count", type=int, default=0)
     args = parser.parse_args(a)
     if not args.source:
@@ -381,6 +395,7 @@ def memory(a):
         project = Path(recent["project"])
         if not recent["project"] or not (project/"project.json").exists():
             items = recent["sources"]
+            args.each = args.each or recent.get("each",False)
             args.route = args.route or recent["route"]
         else:
             items = None
@@ -394,8 +409,10 @@ def memory(a):
         entries = [(project.name, tm.project_source(project, route))]
     else:
         decks = deck_files(items)
-        route = args.route or ("ppt" if decks else detect(items)[0])
-        if route == "ppt" and decks:
+        route = args.route or ("material" if args.each else ("ppt" if decks else detect(items)[0]))
+        if args.each and route == "material":
+            entries = [(p.name, tm.source(dict(route=route,sources=[str(p)]))) for p in list_files(items) if p.suffix.lower() in DOC_EXT | IMG_EXT and not p.name.startswith("~$")]
+        elif route == "ppt" and decks:
             entries = [(p.name, tm.source(dict(route=route, sources=[str(p)], main=str(p)))) for p in decks]
         else:
             main = ppt_sources(items)[0] if route == "ppt" else None
@@ -424,8 +441,10 @@ def fresh_project(name):
             proj = base.with_name(base.name + f"_{i:02d}")
 
 
-def new(a):
+def new(a, source_roots=None):
     import paths
+    each = "--each" in a
+    a = [v for v in a if v != "--each"]
     route = None
     name = None
     if "--route" in a:
@@ -437,18 +456,27 @@ def new(a):
         name = a[k + 1]
         a = a[:k] + a[k + 2:]
     if not a:
-        sys.exit("用法：run.py new <资料或PPT>... [--route material|ppt] [--name 名称]")
+        sys.exit("用法：run.py new <资料或PPT>... [--route material|ppt] [--each] [--name 名称]")
     import template_memory as tm
     if a == ["--last"]:
         recent = tm.last()
         route, a = route or recent["route"], recent["sources"]
+        each = each or recent.get("each", False)
     srcs = [str(paths.source(x).resolve()) for x in a]
     for s in srcs:
         if not Path(s).exists():
             sys.exit(f"❌ 找不到 {s}")
     auto, why = detect(srcs)
     reason = f"用户指定：{route}" if route else f"自动判断：{why}"
-    route = route or ("ppt" if deck_files(srcs) else auto)
+    route = route or ("material" if each else ("ppt" if deck_files(srcs) else auto))
+    if route == "material" and each and source_roots is None:
+        files = [f for f in list_files(srcs) if f.suffix.lower() in DOC_EXT | IMG_EXT and not f.name.startswith("~$")]
+        if not files:
+            sys.exit("没有找到可逐份处理的资料")
+        for f in files:
+            new([str(f), "--route", "material", "--name", (name+"_" if name else "")+f.stem], srcs)
+        tm.remember(None, {"route":route, "sources":srcs, "each":True})
+        return
     if route == "ppt":
         decks = deck_files(srcs)
         if len(decks) > 1:
@@ -456,6 +484,14 @@ def new(a):
             from collections import Counter
             counts = Counter(p.parent for p in decks)
             sources = list_files(srcs)
+            def owner(f):
+                possible = [d for d in decks if d.parent==f.parent and
+                            (counts[d.parent]==1 or f.stem.casefold().startswith(d.stem.casefold()))]
+                return max(possible,key=lambda d:len(d.stem),default=None)
+            unclear = [f.name for f in sources if f.suffix.lower() in WORD_EXT and
+                       not f.name.startswith("~$") and owner(f) is None]
+            if unclear:
+                sys.exit("以下配套与多份 PPT 的归属不明确，请先逐份匹配："+"、".join(unclear))
             seen = set()
             for deck in decks:
                 key = tm.source({"route":"ppt", "sources":[str(deck)], "main":str(deck)})
@@ -465,11 +501,11 @@ def new(a):
                 seen.add(key)
                 companions = [str(f) for f in sources if f.parent == deck.parent and
                               f.suffix.lower() in DOC_EXT and not f.name.startswith("~$") and
-                              (counts[deck.parent] == 1 or f.stem.startswith(deck.stem)) and
-                              (any(w in f.name for w in MAT_WORDS) or
+                              owner(f)==deck and
+                              (f.suffix.lower() in WORD_EXT or any(w in f.name for w in MAT_WORDS) or
                                (f.suffix.lower()==".pdf" and f.stem==deck.stem))]
                 label = (name + "_" if name else "") + ppt_name(deck.stem)
-                new([str(deck), *companions, "--route", "ppt", "--name", label])
+                new([str(deck), *companions, "--route", "ppt", "--name", label], srcs)
             tm.remember(None, {"route":route, "sources":srcs})
             return
         main, mats, files = ppt_sources(srcs)
@@ -484,8 +520,10 @@ def new(a):
         print(f"项目目录: {proj}\n路线：PPT 笔记（{reason}）\n主 PPT：{main}", flush=True)
         call([script("ppt", "ppt_to_slides.py"), main, proj / "slides"])
         for w, f in mats.items():
-            print(f"配套资料：{w} ← {f.name}（只转前 3 页）")
-            call([script("ppt", "ppt_to_slides.py"), f, proj / "materials" / w, 3])
+            print(f"配套资料：{w} ← {f.name}（逐份清点，按规划选页）")
+            dest = proj / "materials" / w
+            call([script("ppt", "ppt_to_slides.py"), f, dest])
+            print(f"  {w} 可选 {len(list(dest.glob('*.png')))} 页")
         call([script("ppt", "build_batch.py"), "--sheet", proj / "slides", proj / "总览.jpg"])
         skipped = [str(f) for f in files if f != main and f not in mats.values()]
         info = {"route": "ppt", "reason": reason, "sources": srcs, "main": str(main),
@@ -498,6 +536,7 @@ def new(a):
         info = {"route": "material", "reason": reason, "sources": srcs, "created": str(date.today())}
     if route == "ppt" and decks:
         info["identity_main"] = str(decks[0])
+    info["source_roots"] = source_roots or srcs
     info["content_id"] = tm.source(info)
     (proj / "project.json").write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
     write_templates(proj, route)
@@ -513,7 +552,7 @@ def write_templates(proj, route):
         card.write_text(TEMPLATE_CARD.format(route="PPT 笔记" if route == "ppt" else "资料笔记"), encoding="utf-8")
     t = proj / "规划表.csv"
     if not t.exists():
-        head = PPT_COLUMNS if route == "ppt" else MAT_COLUMNS
+        head = (PPT_COLUMNS if route == "ppt" else MAT_COLUMNS) + ["主推主题", "主推页"]
         with open(t, "w", encoding="utf-8-sig", newline="") as f:
             csv.writer(f).writerow(head)
 
@@ -534,7 +573,7 @@ TEMPLATE_CARD = """# 资料卡
 
 - 卖点：
 """
-MAT_COLUMNS = ["篇", "封面类型", "封面文案", "封面参数", "标题", "正文", "标签", "角度", "目录", "资料页", "批注", "边框", "最少张数"]
+MAT_COLUMNS = ["篇", "封面类型", "封面文案", "封面参数", "标题", "正文", "标签", "角度", "目录", "资料页", "批注", "边框", "原封面", "配色", "品类"]
 PPT_COLUMNS = ["篇", "标题", "正文", "标签", "首图布局", "首图页码", "首图标题", "首图小字", "展示方式", "展示页码", "品类", "色卡", "字体", "版式模板", "高级"]
 
 
@@ -588,6 +627,8 @@ def build(a):
         call([script("ppt", "build_batch.py"), proj / "batch.json"], cwd=str(proj))   # batch 里的相对路径按项目目录算
     else:
         call([script("material", "build.py"), proj, *a[1:]])
+        if "--img" in a:
+            return
     say_next(f"{PYCMD} \"{script('run.py')}\" qa \"{proj}\"")
 
 
@@ -602,11 +643,21 @@ def note_meta(nd, route):
 
 
 def deliver(a):
+    import deliver as delivery
+    out, projects = delivery.main(a)
+    for proj in projects:
+        summary(proj)
+    print(f"本批笔记图（保留所有旧版）：{out}")
+
+
+def summary(proj):
     import paths
     from PIL import Image
-    proj = paths.project(a[0])
     route = paths.route_of(proj)
-    notes = sorted(proj.glob("笔记[0-9][0-9]"))
+    folder = proj
+    if route == "ppt" and (proj/"batch.json").exists():
+        folder = proj / json.loads((proj/"batch.json").read_text(encoding="utf-8-sig")).get("out_root", ".")
+    notes = sorted(folder.glob("笔记[0-9][0-9]"))
     if not notes:
         sys.exit("❌ 还没出图")
     qa_rep = proj / "质检报告.md"

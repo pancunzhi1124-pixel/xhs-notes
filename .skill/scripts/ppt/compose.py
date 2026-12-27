@@ -33,6 +33,8 @@ import sys
 
 import sys as _s, pathlib as _p; _s.path.insert(0, str(_p.Path(__file__).resolve().parents[2] / ".deps"))  # setup 装的依赖（python3 -I 也能找到）
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ppt.sequence import SINGLE_DOC, DOUBLE_DOC, display_images, load_layout, material_images, page_numbers, scenes_for
 
 for _st in (sys.stdout, sys.stderr):   # Windows 控制台 / 管道默认 GBK：统一输出 UTF-8，打印 ✅ ❌ 不报错
     try:
@@ -43,7 +45,6 @@ for _st in (sys.stdout, sys.stderr):   # Windows 控制台 / 管道默认 GBK：
 W, H = 1242, 1660
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCENE_DIR = os.path.join(HERE, "..", "..", "assets", "scenes")
-LAYOUT_DIR = os.path.join(HERE, "..", "..", "assets", "layouts")
 
 FONT_CANDIDATES = [
     ("/System/Library/Fonts/Hiragino Sans GB.ttc", 2),  # W6
@@ -604,99 +605,86 @@ def lay_pair(spec, slides, ratio, brand):
 
 
 def lay_strip(spec, slides, ratio, brand):
-    """多图模板：左侧一列 N 张缩略图（默认 9），右侧 3 张大图 = 左侧前 3 张；
-    左栏与右栏上下边严格对齐。首图和展示页同一排版，首图给 title 即在顶部加主题字。"""
+    """Right-hand primary slides and left-hand thumbnails use distinct source pages."""
+    pages, thumbs = spec["pages"], spec.get("thumbs")
+    if not thumbs:
+        return lay_pair(spec, slides, ratio, brand)
+    if len(set(pages + thumbs)) != len(pages) + len(thumbs):
+        raise ValueError("大图与缩略图不能重复使用原页")
     c = soft_canvas()
     top = cover_title(c, spec, M_OUT + 20) if spec.get("title") else M_OUT
-    bottom = H - M_OUT
-    n_th = spec.get("n_thumbs", 9)
-    G, g, gt = 26, 28, 12          # 左右栏间距、右侧大图间距、缩略图间距
-    avail = W - 2 * M_OUT
-    # 右栏总高 T = 3h + 2g；左栏 n 张缩略图同高 T → th = (T - (n-1)gt)/n，lw = th*ratio；lw + G + w = avail
-    k = ratio * (1 + 3 / n_th)
-    h = (avail - G - ratio * (2 * g - (n_th - 1) * gt) / n_th) / k
-    h = min(h, (bottom - top - 2 * g) / 3)
-    w = h * ratio
-    T = 3 * h + 2 * g
-    th = (T - (n_th - 1) * gt) / n_th
-    lw = th * ratio
-    x0 = (W - (lw + G + w)) / 2
-    y0 = top + (bottom - top - T) / 2
-    pages = spec["pages"]
-    n = len(slides)
-    thumbs = spec.get("thumbs") or [((pages[0] - 1 + i) % n) + 1 for i in range(n_th)]
-    for i, p in enumerate(thumbs[:n_th]):
-        paste_card(c, slides[p - 1], (x0, y0 + i * (th + gt), lw, th), radius=6)
-    for i, p in enumerate(pages[:3]):
-        paste_card(c, slides[p - 1], (x0 + lw + G, y0 + i * (h + g), w, h), radius=12)
+    n, nt = len(pages), len(thumbs)
+    gutter, gap, thumb_gap = 26, 28, 12
+    space = (W - 2 * M_OUT - gutter) / ratio
+    # Match column heights without inventing pages for a short group.
+    column = (space + gap * (n-1) / n + thumb_gap * (nt-1) / nt) / (1 / n + 1 / nt)
+    column = min(column, H - M_OUT - top)
+    h = (column - gap * (n-1)) / n
+    th = min((column - thumb_gap * (nt-1)) / nt, 0.84 * h)
+    if min(h, th) <= 0:
+        raise ValueError("缩略图超出画布，请减少缩略图页数")
+    w, tw = h * ratio, th * ratio
+    x = (W - tw - gutter - w) / 2
+    y = top + (H - M_OUT - top - column) / 2
+    for i, p in enumerate(pages):
+        paste_card(c, slides[p - 1], (x + tw + gutter, y + i * (h + gap), w, h), radius=12)
+    ty = y + (column - nt * th - (nt-1) * thumb_gap) / 2
+    for i, p in enumerate(thumbs):
+        paste_card(c, slides[p - 1], (x, ty + i * (th + thumb_gap), tw, th), radius=6)
     return c
 
 
 def lay_doc(spec, slides, ratio, brand):
-    """资料页（教案/逐字稿等）：一页文档大图居中，带阴影，不加字。spec["file"] 为该页 PNG。"""
+    """Keep every page edge visible. Draw only outside the fitted paper, using the cover palette."""
     c = _base_canvas()
-    with Image.open(spec["file"]) as src:
-        r = src.width / src.height
-    m = 48
-    h = H - 2 * m
-    w = h * r
-    if w > W - 2 * m:
-        w = W - 2 * m
-        h = w / r
-    paste_card(c, spec["file"], ((W - w) / 2, (H - h) / 2, w, h), radius=8)
+    variant = spec.get("doc_style", "frame")
+    files = spec.get("files") or [spec["file"]]
+    if len(files) == 1 and variant in SINGLE_DOC:
+        boxes = [(60, 60, W - 120, H - 120)]
+    elif len(files) == 2 and variant in DOUBLE_DOC:
+        if variant == "side_by_side":
+            boxes = [(x, 40, W//2 - 60, H - 80) for x in (40, W//2 + 20)]
+        else:
+            boxes = [(40, y, W - 80, H//2 - 60) for y in (40, H//2 + 20)]
+    else:
+        raise ValueError(f"配套版式与原页数量不符：{variant}")
+    for path, box in zip(files, boxes):
+        _draw_paper(c, path, box, variant)
     return c
 
 
-def material_images(materials, max_images):
-    """资料页规则：两种及以上资料各放 2 页；只有一种放 3 页；超出上限时按种类轮流减少。
-    materials: {"教案": "/abs/materials/教案", "逐字稿": "..."}（每个目录是按页 PNG）"""
-    if not materials or max_images <= 0:
-        return []
-    per = 3 if len(materials) == 1 else 2
-    out = []
-    for name, d in materials.items():
-        for f in load_slides(d)[:per]:
-            out.append({"layout": "doc", "file": f, "material": name})
-    return out[:max_images]
-
-
-def load_layout(name):
-    """版式模板：按文件名（英文）或模板里的 "name"（中文名）找。"""
-    p = os.path.join(LAYOUT_DIR, name + ".json")
-    if os.path.exists(p):
-        return json.loads(Path(p).read_text(encoding="utf-8"))
-    for f in sorted(os.listdir(LAYOUT_DIR)):
-        if f.endswith(".json"):
-            tpl = json.loads((Path(LAYOUT_DIR) / f).read_text(encoding="utf-8"))
-            if tpl.get("name") == name:
-                return tpl
-    sys.exit(f"没有版式模板「{name}」（见 {LAYOUT_DIR}）")
-
-
-def scenes_for(category):
-    """按品类从场景库挑场景（scenes.json 的 categories 字段）。"""
-    reg_path = os.path.join(SCENE_DIR, "scenes.json")
-    reg = json.loads(Path(reg_path).read_text(encoding="utf-8")) if os.path.exists(reg_path) else {}
-    return [k for k, v in reg.items() if category in v.get("categories", [])]
-
-
-def display_images(n_slides, mode, pages=None, max_images=17, scenes=None):
-    """把要展示的页按顺序切成展示图：pair 每张 2 页，trio/strip 每张 3 页；超出张数上限时均匀抽样。"""
-    pages = pages or list(range(1, n_slides + 1))
-    if mode == "scene":  # 场景透视：每张一页，场景轮换；放满上限（一篇 18 张），页太多时全套均匀挑
-        if len(pages) > max_images:
-            step = (len(pages) - 1) / (max_images - 1) if max_images > 1 else 0
-            pages = [pages[round(i * step)] for i in range(max_images)]
-        return [{"layout": "scene", "pages": [p], "scene": scenes[i % len(scenes)]} for i, p in enumerate(pages)]
-    per = 2 if mode == "pair" else 3
-    groups = [pages[i:i + per] for i in range(0, len(pages), per)]
-    if len(groups[-1]) < per and len(groups) > 1:   # 最后一组凑满，版式整齐
-        groups[-1] = pages[-per:]
-    if len(groups) > max_images:
-        step = len(groups) / max_images
-        groups = [groups[int(i * step)] for i in range(max_images)]
-    layout = "strip" if mode == "strip" else "pair"
-    return [{"layout": layout, "pages": g} for g in groups]
+def _draw_paper(c, path, box, variant):
+    left, top, width, height = box
+    with Image.open(path) as raw:
+        src = ImageOps.exif_transpose(raw).convert("RGBA")
+        page = ImageOps.contain(src, (width, height), Image.LANCZOS)
+    x, y = left + (width - page.width) // 2, top + (height - page.height) // 2
+    r, b = x + page.width, y + page.height
+    accent, edge = color("accent"), color("text")
+    if ST.get("shadow", True):
+        shadow = Image.new("L", (width+32, height+32), 0)
+        ImageDraw.Draw(shadow).rectangle((x-left+19, y-top+24, r-left+19, b-top+24), fill=42)
+        c.paste(edge, (left-16, top-16), shadow.filter(ImageFilter.GaussianBlur(12)))
+    d = ImageDraw.Draw(c)
+    if variant == "frame":
+        d.rectangle((x-16, y-16, r+16, b+16), outline=accent, width=4)
+        d.rectangle((x-16, y-16, x+145, y-8), fill=edge)
+    elif variant == "rail":
+        d.rectangle((x-25, y, x-11, b-1), fill=accent)
+        d.rectangle((x-25, y, x-11, y+96), fill=edge)
+        d.rectangle((r+10, b-150, r+16, b-1), fill=edge)
+    elif variant == "corners":
+        for cx, cy, dx, dy in ((x-17, y-17, 1, 1), (r+17, b+17, -1, -1)):
+            d.line([(cx+135*dx, cy), (cx, cy), (cx, cy+135*dy)], fill=accent, width=10)
+    elif variant == "bands":
+        d.rectangle((x, y-27, r-1, y-13), fill=edge)
+        d.rectangle((x, b+12, r-1, b+26), fill=accent)
+    elif variant == "side_by_side":
+        d.rectangle((x, y-17, r-1, y-8), fill=accent)
+    elif variant == "stacked":
+        d.rectangle((x-17, y, x-8, b-1), fill=accent)
+    d.rectangle((x, y, r-1, b-1), fill="white")
+    c.paste(page, (x, y), page)
 
 
 # ---------- 场景透视 ----------
@@ -932,7 +920,7 @@ LAYOUTS = {
 
 
 def page_list(im):
-    return im.get("pages") or [e["page"] for e in im.get("elements", []) if e.get("type") == "slide"]
+    return page_numbers(im)
 
 
 def render(im, spec, slides, ratio):

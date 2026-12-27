@@ -98,8 +98,9 @@ def scan(inputs):
             found.append((p, p.name))
             continue
         for root, dirs, files in os.walk(p):
-            dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")))
-            for f in sorted(files):
+            natural = lambda name: [int(t) if t.isdigit() else t.casefold() for t in re.split(r"(\d+)", name)]
+            dirs[:] = sorted((d for d in dirs if not d.startswith((".", "_"))), key=natural)
+            for f in sorted(files, key=natural):
                 fp = Path(root) / f
                 if f in SKIP_NAMES or f.startswith("."):
                     continue
@@ -228,7 +229,7 @@ def load_inventory(out):
 def page_png(out, ref, inv=None):
     """'D03:5' → 高清 PNG 路径（300dpi，缓存）。ref 也可以是图片的绝对/相对路径。"""
     out = Path(out)
-    if ":" not in ref or not ref.split(":")[0].startswith("D"):
+    if not re.fullmatch(r"D\d+:\d+", ref):  # D: 盘符不是资料编号
         p = Path(ref).expanduser()
         return p if p.is_absolute() else out / p
     did, pg = ref.split(":")

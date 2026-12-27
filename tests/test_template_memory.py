@@ -116,7 +116,10 @@ class Memory(unittest.TestCase):
         alias["cover"].update(main_width=980,small_width=500)
         write_json(b/"batch.json",{"notes":[alias]})
         self.command(b,"build",b)
-        self.assertEqual(len(next(iter(self.cloud.read().values()))),6)
+        records=next(iter(self.cloud.read().values()))
+        self.assertEqual(sum(k.startswith(("g","z1")) for k in records),6)
+        self.assertEqual(sum(k.startswith("u1") for k in records),3)
+        self.assertTrue(any(k.startswith("r1") for k in records))
         query=self.command(b,"memory",b)
         self.assertIn("980×",query)
         self.assertIn("#5E2A37",query)
@@ -170,7 +173,9 @@ class Memory(unittest.TestCase):
         (b/"art").mkdir()
         Image.new("RGB",(300,400),(127,166,182)).save(b/"art"/"different.png")
         self.assertIn("背景配色",self.command(b,"plan",b,ok=False))
-        self.assertEqual(len(next(iter(self.cloud.read().values()))),4)
+        records=next(iter(self.cloud.read().values()))
+        self.assertEqual(sum(k.startswith(("g","z1","a1","y1")) for k in records),4)
+        self.assertTrue(any(k.startswith("u1") for k in records))
 
     def test_same_batch_and_rollback(self):
         a=self.project("first")

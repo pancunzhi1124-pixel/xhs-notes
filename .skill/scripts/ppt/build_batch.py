@@ -10,7 +10,6 @@ batch.json 放在 输出/<PPT名>/ 下，里面的路径都相对 batch.json 所
 
 输出: 输出/<PPT名>/笔记XX/ 下 01.png… + note.json（{"标题","正文","标签"}，第二步上传用）+ 文案.md + 预览.jpg
 """
-import importlib.util
 import json
 import os
 import sys
@@ -27,10 +26,8 @@ for _st in (sys.stdout, sys.stderr):   # Windows 控制台 / 管道默认 GBK：
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 from template_memory import Batch
-
-_spec = importlib.util.spec_from_file_location("compose", os.path.join(HERE, "compose.py"))
-compose = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(compose)
+from ppt import compose
+from ppt.sequence import plan_images
 
 
 def title_len(s):
@@ -54,22 +51,8 @@ BATCH = {}
 
 
 def expand(note, n_slides):
-    """cover（首图，带主题字）+ display（pair|strip，自动展示全部页）→ images。写了 images 就原样用。"""
-    if note.get("images"):
-        return note["images"]
-    scenes = note.get("scenes") or (compose.scenes_for(note["category"]) if note.get("category") else [])
-    cover = dict(note["cover"]) if note.get("cover") else None
-    if cover and cover.get("layout") == "scene" and not cover.get("scene"):
-        cover["scene"] = scenes[0]
-    imgs = [cover] if cover else []
-    materials = note.get("materials", BATCH.get("materials"))
-    n_mat = len(compose.material_images(materials, 18)) if materials else 0
-    if note.get("display"):
-        if note["display"] == "scene" and not scenes:
-            sys.exit(f"「{note.get('title')}」用场景透视，但没指定 scenes，品类「{note.get('category')}」在场景库里也没有对应场景")
-        imgs += compose.display_images(n_slides, note["display"], note.get("display_pages"), 18 - len(imgs) - n_mat, scenes)
-    imgs += compose.material_images(materials, 18 - len(imgs))   # 教案/逐字稿等资料页放在最后
-    return imgs
+    """Single source of truth shared by preflight, template memory and rendering."""
+    return plan_images(BATCH.get("_project_root", "."), BATCH, note, n_slides)
 
 
 def validate(note, n_slides):
@@ -104,7 +87,8 @@ def main():
         print(sys.argv[3])
         return
     batch_path = os.path.abspath(sys.argv[1])
-    batch = json.load(open(batch_path, encoding="utf-8"))
+    with open(batch_path, encoding="utf-8") as f:
+        batch = json.load(f)
     here = os.path.dirname(batch_path)
     rel = lambda p: p if os.path.isabs(p) else os.path.normpath(os.path.join(here, p))
     batch["_project_root"] = here
@@ -114,11 +98,11 @@ def main():
         batch["materials"] = {k: rel(v) for k, v in batch["materials"].items()}
     slides = compose.load_slides(batch["slides_dir"])
     all_errs = {}
+    BATCH.clear()
     BATCH.update(batch)
     memory = Batch(here, "ppt", batch)
-    for note in batch["notes"]:
-        note["images"] = expand(note, len(slides))
     for i, note in enumerate(batch["notes"], 1):
+        note["images"] = memory.plans[i]
         e = validate(note, len(slides))
         if e:
             all_errs[f"笔记{i:02d}"] = e
@@ -129,8 +113,8 @@ def main():
         print(json.dumps({"ok": False, "errors": all_errs}, ensure_ascii=False, indent=1))
         sys.exit(1)
 
-    first = Image.open(slides[0])
-    ratio = first.width / first.height
+    with Image.open(slides[0]) as first:
+        ratio = first.width / first.height
     report = []
     with memory.stage() as staging:
         for i, note in enumerate(batch["notes"], 1):
@@ -146,8 +130,9 @@ def main():
                 img.save(p, optimize=True)
                 paths.append(p)
             tags = "".join("#" + t for t in note["tags"])
-            json.dump({"标题": note["title"], "正文": note["body"], "标签": tags},
-                      open(os.path.join(out, "note.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+            with open(os.path.join(out, "note.json"), "w", encoding="utf-8") as f:
+                json.dump({"标题": note["title"], "正文": note["body"], "标签": tags},
+                          f, ensure_ascii=False, indent=1)
             with open(os.path.join(out, "文案.md"), "w", encoding="utf-8") as f:
                 f.write(f"# {note['title']}\n\n{note['body']}\n\n{tags}\n")
             sheet(paths, os.path.join(out, "预览.jpg"), cols=min(len(paths), 5), w=260)

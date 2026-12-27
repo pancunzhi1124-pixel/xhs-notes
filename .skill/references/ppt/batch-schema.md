@@ -1,15 +1,16 @@
 # batch.json 配置格式
 
-`<项目>/batch.json` 描述一份 PPT 的全部笔记。路径都相对 batch.json 所在目录（也可写绝对路径）。完整示例：[batch-example.json](batch-example.json)。
+`<项目>/batch.json` 描述一份 PPT 的全部笔记。路径都相对 batch.json 所在目录（也可写绝对路径）。[完整示例](batch-example.json)使用 23 页课件、至少 6 页教案和至少 3 页逐字稿。实际使用时替换为当前原件和对应目录，按每份文档的真实页数选页。
 
 ## 顶层
 
 | 字段 | 必填 | 说明 |
 |---|---|---|
 | `slides_dir` | 否 | PPT 页面图目录，默认 `slides` |
-| `out_root` | 否 | 输出目录，默认 `.`（即 batch.json 所在目录） |
+| `out_root` | 否 | 项目内的工作目录，默认 `.`。成品另由 `deliver` 导出 |
 | `style` | 否 | 全局风格，见下方 style |
-| `materials` | 否 | 配套资料页：`{"教案": "materials/教案", "逐字稿": "materials/逐字稿"}`，有就自动追加在每篇末尾 |
+| `materials` | 否 | 按原文件顺序列出配套名称和各自的全文页图目录，成图集中放在末尾 |
+| `word_plan` | 否 | 逐份指定配套的选页、张数和版式，见下方示例 |
 | `brand` | 否 | 署名小字（部分版式右下角），一般不填 |
 | `notes` | 是 | 每篇笔记一项 |
 
@@ -23,13 +24,40 @@
 | `style` | 本篇风格，覆盖全局 style（常用于每篇换色卡） |
 | `cover` | 首图配置（单张图配置，见下） |
 | `display` | 展示图方式：`pair`（每张 2 页）/ `trio`（每张 3 页）/ `strip`（多图模板）/ `scene`（场景透视，每张 1 页） |
-| `display_pages` | 展示哪些页，一般首图之后到最后一页；自动按顺序排满，超出上限均匀抽样 |
+| `display_pages` | 升序、无重复的真实幻灯片页码。排除已用页和已用缩略图，超过剩余图位时按序抽取，尾组不补重复页 |
 | `category` | 场景透视时按品类从 `scenes.json` 自动选场景 |
 | `scenes` | 直接指定场景名列表（优先于 category） |
 | `materials` | 本篇单独指定资料（覆盖顶层） |
-| `images` | 高级用法：手动逐张写单张图配置；写了就忽略 cover / display / 资料页 |
+| `word_plan` | 本篇优先，整份覆盖顶层计划。未指定的配套按缺省方式选页 |
+| `images` | 显式逐图指定 PPT 时覆盖 `cover`、`display` 和 `display_pages`。配套仍独立计算并排到最后 |
 
-一篇最终 = `cover` + 展示图 + 资料页，总数 ≤18（脚本自动控制）。
+每篇首图、展示图和全部配套图合计最多 18 张，实用内容少时可提前结束。显式指定的图和配套已超限时先调整计划。首图可以按升序选取不连续的重点页，正文从余下真实原页中按序安排，包含缩略图在内整篇不得重页。
+
+## word_plan
+
+先把每份 Word 的全部页面按原序转图，核对实际页数。配套目录只放这一份文档的原页图，按文件名中的数字排序，页号从 1 起。以下示例假定教案至少有 6 页、逐字稿至少有 3 页。
+
+```json
+{
+  "materials": {
+    "01_教案": "materials/01_教案",
+    "02_逐字稿": "materials/02_逐字稿"
+  },
+  "word_plan": {
+    "01_教案": [
+      {"pages": [2, 4], "doc_style": "side_by_side"},
+      {"pages": [6], "doc_style": "frame"}
+    ],
+    "02_逐字稿": [
+      {"pages": [1, 3], "doc_style": "stacked"}
+    ]
+  }
+}
+```
+
+- `materials` 的键决定文件顺序，`word_plan` 使用相同的键。每个数组项生成一张图。上例 5 页合成 3 张，最多还可排 15 张 PPT 图（含首图）。按规划填写配套最终图号，紧接最后一张 PPT。
+- 未指定时每份默认用第 1、2 页各出一张，只有 1 页就出 1 张。可在单篇中另选原页及模板。显式 `[]` 表示本篇跳过该文件，仅在用户允许时采用。禁止省略必需配套、跨文档拼页、重复选页或选出界页。
+- 单页可用 `frame`、`rail`、`corners`、`bands`，双页可用 `side_by_side` 或 `stacked`。配套沿用本篇 PPT 色组，原页等比完整展示，不另做生图。
 
 ## style
 
@@ -59,9 +87,9 @@
 | `hero` | `pages`[1 + 2/4/6]、`title`、`sub` |
 | `vgrid` | `pages`[7]、`title`（竖排）、`info` |
 | `grid8` | `pages`[8]、可选 `title`、`sub` |
-| `strip` | `pages`[3]（右侧大图）、可选 `thumbs`（左侧缩略图页码，默认从 pages[0] 顺延 9 页）、`n_thumbs`（默认 9） |
+| `strip` | `pages` 右侧主图，`thumbs` 左侧缩略图，按此顺序合并后须升序无重复。首图省略 `thumbs` 时从余下页面选取，`n_thumbs` 默认 9 |
 | `scene` | `pages`[1]、`scene`（场景名或图片路径）、可选 `quad`（原图坐标四角）、`front`（保留区多边形）、`zoom`、`fit`（cover / contain）、`haze` |
-| `doc` | `file`（资料页 PNG；一般由 materials 自动生成，不手写） |
+| `doc` | 通常由 `word_plan` 生成。手写时用 `file` 或同一文档的 `files`，配合 `doc_style`。同一份文档不能同时配置显式 `doc` 和 `word_plan` |
 | `free` | `elements` 或 `template`，见下 |
 
 ### free（自由排版 / 版式模板）
@@ -71,8 +99,8 @@
   {"type": "text",  "text": "主题", "xy": [621, 100], "size": 84, "max_w": 1120},
   {"type": "vtext", "text": "竖排主题", "x": 1150, "y0": 60, "y1": 600, "size": 80},
   {"type": "slide", "page": 1, "box": [48, 200, 1146], "radius": 16},
-  {"type": "rect",  "box": [x, y, w, h], "fill": "#hex", "radius": 24},
-  {"type": "line",  "xy": [x0, y0, x1, y1], "fill": "#hex", "width": 3}
+  {"type": "rect",  "box": [48, 900, 160, 12], "fill": "@accent", "radius": 6},
+  {"type": "line",  "xy": [220, 906, 1060, 906], "fill": "@text", "width": 3}
 ]}
 ```
 

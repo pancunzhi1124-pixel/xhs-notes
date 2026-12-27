@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from paths import project, route_of  # noqa: E402
+from material.limits import check_images  # noqa: E402
 
 for _st in (sys.stdout, sys.stderr):   # Windows 控制台 / 管道默认 GBK：统一输出 UTF-8，打印 ✅ ❌ 不报错
     try:
@@ -82,9 +83,8 @@ def qa_material(proj, batch, r):
         if len(tl) != 10 or " " in tags:
             r.b("G03", f"{tag} 标签 {len(tl)} 个{'、含空格' if ' ' in tags else ''}（要 10 个，#a#b#c 不带空格）")
         ims = n.get("images", [])
-        lo = n.get("min_images", R["images"][0])
-        if not lo <= len(ims) <= R["images"][1]:
-            r.b("S04/M28", f"{tag} 图片 {len(ims)} 张（要 {lo}–{R['images'][1]} 张）")
+        for issue in check_images(n):
+            r.b("S04/M28", f"{tag} {issue}")
         if re.search(r"\d+\s*页", body):
             page_mentions += 1
         titles[t] += 1
@@ -112,6 +112,8 @@ def qa_material(proj, batch, r):
         if not pngs:
             r.b("出图", f"{tag} 还没出图")
             continue
+        if len(pngs) > R["images"][1]:
+            r.b("S04/M28", f"{tag} 实际出图 {len(pngs)} 张，含首图最多 {R['images'][1]} 张")
         if len(pngs) != len(ims):
             r.b("出图", f"{tag} 出了 {len(pngs)} 张，配置是 {len(ims)} 张")
         sz = img_size(pngs[0])
@@ -164,15 +166,16 @@ def qa_ppt(proj, batch, r):
             r.b("G03/P42", f"{tag} 标签 {len(tags)} 个（要正好 10 个、不带 #）")
         titles[t] += 1
         openers[(body.split("\n")[0] if body else "")] += 1
-        nd = proj / tag
+        nd = proj / batch.get("out_root", ".") / tag
         pngs = sorted(nd.glob("[0-9][0-9].png"))
         if not pngs:
             r.b("出图", f"{tag} 还没出图")
             continue
+        planned = batch.get("approved_pages",{}).get(str(i))
+        if planned and len(planned)!=len(pngs):
+            r.b("P20", f"{tag} 配套规划共 {len(planned)} 张，实际 {len(pngs)} 张。")
         if len(pngs) > 18:
             r.b("G06", f"{tag} {len(pngs)} 张（最多 18 张）")
-        if n.get("display") == "scene" and len(pngs) != 18:
-            r.w("P25", f"{tag} 场景透视篇 {len(pngs)} 张（要放满 18 张）")
         sz = img_size(pngs[0])
         if sz and abs(sz[0] / sz[1] - 3 / 4) > 0.01:
             r.w("P08", f"{tag} 首图 {sz[0]}×{sz[1]} 不是 3:4")
