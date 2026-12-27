@@ -13,6 +13,7 @@ import shutil
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".deps"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from paths import project, route_of  # noqa: E402
 
@@ -193,7 +194,11 @@ def main(a):
         batch = {k: v for k, v in old.items() if k != "notes"} or {"scale": 2, "style": {"hand": "09", "hl": "yellow"}}
         batch["notes"] = [material_note(r, i) for i, r in enumerate(rows, 1)]
     from template_memory import Batch
-    Batch(proj, route, batch)
+    draft = "--check" in a
+    Batch(proj, route, batch, draft=draft)
+    if draft:
+        print("预检通过。未生图、未写 batch.json、未占用模板。")
+        return
     if bp.exists():
         shutil.copy(bp, proj / "batch.bak.json")
     bp.write_text(json.dumps(batch, ensure_ascii=False, indent=1), encoding="utf-8")

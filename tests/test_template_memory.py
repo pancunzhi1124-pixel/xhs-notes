@@ -1,4 +1,5 @@
 """Exercise the installed command in two isolated workspaces against a local Git remote."""
+import csv
 import json
 import os
 from pathlib import Path
@@ -95,25 +96,81 @@ class Memory(unittest.TestCase):
     def test_real_batch(self):
         a=self.project("设备甲")
         notes=[note("hero",5,"第一种"), note("pair",2,"第二种")]
+        notes[1]["style"]={"palette":"薄荷绿"}
         write_json(a/"batch.json",{"notes":notes})
         self.command(a,"build",a)
-        self.assertEqual(list(self.cloud.read().values()),[{"p14","p2"}])
+        records=next(iter(self.cloud.read().values()))
+        self.assertEqual(sum(k.startswith("g") for k in records),2)
+        self.assertEqual(sum(k.startswith("z1") for k in records),2)
         self.assertTrue((a/"笔记02"/"01.png").is_file())
         b=self.project("设备乙","另存.pptx")
         self.assertIn("上一下四",self.command(b,"memory",b).split("未用")[0])
-        alias=note("free",2,"同模板变色")
-        alias["cover"].update(template="色带标题两图",title="换标题")
+        alias=note("hero",5,"同模板变色")
+        alias["style"]={"palette":"藕荷粉"}
+        alias["cover"].update(title="换标题")
         write_json(b/"batch.json",{"notes":[alias]})
         self.assertIn("已用过",self.command(b,"build",b,ok=False))
         self.assertFalse((b/"笔记01").exists())
-        write_json(b/"batch.json",{"notes":[note("sandwich",2,"第三种")]})
+        write_json(b/"batch.json",{"notes":[note("hero",3,"第三种")]})
+        self.assertIn("配色",self.command(b,"build",b,ok=False))
+        alias["cover"].update(main_width=980,small_width=500)
+        write_json(b/"batch.json",{"notes":[alias]})
         self.command(b,"build",b)
-        self.assertEqual(list(self.cloud.read().values()),[{"p14","p2","ps"}])
+        self.assertEqual(len(next(iter(self.cloud.read().values()))),6)
+        query=self.command(b,"memory",b)
+        self.assertIn("980×",query)
+        self.assertIn("#5E2A37",query)
         mtime=(a/"笔记01"/"01.png").stat().st_mtime_ns
         self.command(a,"build",a)
         self.assertEqual(mtime,(a/"笔记01"/"01.png").stat().st_mtime_ns)
         c=self.project("设备丙",text="内容不同")
         self.assertIn("已用：无",self.command(c,"memory",c))
+
+    def test_design_preflight_and_render(self):
+        a=self.project("预检")
+        source={"layout":"hero","pages":[1,2,3,4,5],"title":"专属封面","main_width":980,"small_width":500}
+        art={"art_bg":"art/board.png","illustration":"水彩","motif":"动物","font":"kai",
+             "bg":"#f3f6fb","bg2":"#c0d7e9","text":"#183659","accent":"#fba042"}
+        spec={**note("hero",5,"专属封面"),"cover":source,"style":art}
+        def plan(root):
+            with (root/"规划表.csv").open("w", encoding="utf8",newline="") as f:
+                writer=csv.writer(f)
+                writer.writerow(["高级"])
+                writer.writerow([json.dumps(spec,ensure_ascii=False)])
+        plan(a)
+        self.assertIn("预检通过", self.command(a,"plan",a,"--check"))
+        self.assertFalse((a/"batch.json").exists())
+        self.assertEqual(self.cloud.read(),{})
+        self.command(a,"plan",a,ok=False)
+        self.assertEqual(self.cloud.read(),{})
+        (a/"art").mkdir()
+        Image.new("RGB",(264,352),(127,165,181)).save(a/"art"/"board.png")
+        self.command(a,"plan",a)
+        self.command(a,"build",a)
+        self.assertIn("#7FA5B5",self.command(a,"memory",a))
+        b=self.project("跨机预检","重命名.pptx")
+        query=self.command(b,"memory",b)
+        for word in ("动物","水彩","kai","980×","500×","#FBA042","#C0D7E9"):
+            self.assertIn(word,query)
+        art.update(art_bg="art/different.png",accent="#005030")
+        source["title"]="换了文字"
+        plan(b)
+        self.assertIn("已用过",self.command(b,"plan",b,"--check",ok=False))
+        source.update(main_width=880, small_width=520)
+        art["accent"]="#fba043"
+        plan(b)
+        self.assertIn("配色",self.command(b,"plan",b,"--check",ok=False))
+        art.update(bg="#7fa5b5",bg2="#7fa5b5")
+        plan(b)
+        self.assertIn("实际背景配色",self.command(b,"plan",b,"--check",ok=False))
+        art.update(bg="#f7efdd",bg2="#ffcab9",text="#bb4115",accent="#005030")
+        plan(b)
+        self.assertIn("预检通过",self.command(b,"plan",b,"--check"))
+        self.assertFalse((b/"art").exists())
+        (b/"art").mkdir()
+        Image.new("RGB",(300,400),(127,166,182)).save(b/"art"/"different.png")
+        self.assertIn("背景配色",self.command(b,"plan",b,ok=False))
+        self.assertEqual(len(next(iter(self.cloud.read().values()))),4)
 
     def test_same_batch_and_rollback(self):
         a=self.project("first")
@@ -140,7 +197,10 @@ class Memory(unittest.TestCase):
         spec["name"]="改了名"
         spec["elements"][0]["radius"]=99
         write_json(template,spec)
-        self.assertIn("改了名",self.command(a,"memory",a).split("未用")[0])
+        self.assertIn("改了名",self.command(a,"memory",a))
+        fresh=self.project("新机")
+        write_json(fresh/"batch.json",{"notes":[new]})
+        self.assertIn("已用过",self.command(fresh,"build",fresh,ok=False))
         self.assertEqual(layouts.template("ppt",{"layout":"free","template":"标题在上两图"}),"p2")
         self.assertEqual(layouts.template("material",{"type":"collage","pages":list(range(6))}),"mc3x2")
         self.assertEqual(layouts.template("material",{"type":"poster","bg":"mint"}),

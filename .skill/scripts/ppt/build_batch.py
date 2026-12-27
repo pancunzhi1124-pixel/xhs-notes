@@ -107,6 +107,7 @@ def main():
     batch = json.load(open(batch_path, encoding="utf-8"))
     here = os.path.dirname(batch_path)
     rel = lambda p: p if os.path.isabs(p) else os.path.normpath(os.path.join(here, p))
+    batch["_project_root"] = here
     batch["slides_dir"] = rel(batch.get("slides_dir", "slides"))
     batch["out_root"] = rel(batch.get("out_root", "."))
     if batch.get("materials"):

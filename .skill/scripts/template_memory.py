@@ -11,6 +11,7 @@ from cloud_index import Cloud
 import paths
 from source_identity import identify
 from template_layouts import catalog, keys
+from visual_codes import check_colors, details, link, VISUAL
 
 LAST = paths.USER_DIR / "last-source.json"
 RECEIPT = ".layout-receipt.json"
@@ -58,6 +59,22 @@ def project_source(root, route):
 def describe(route, key, records, count=0):
     lib = catalog(route)
     used = records.get(key, set())
+    if route == "ppt":
+        from ppt_visual import label
+        layouts = sorted(k for k in used if k.startswith(("p","g")))
+        print("已用：" + ("、".join(lib.get(k,label(k)) for k in layouts) or "无"))
+        for code in layouts:
+            for v in sorted(used):
+                if v[2:8] != link(code):
+                    continue
+                if VISUAL.fullmatch(v):
+                    print("生图前避开",lib.get(code,label(code)),details(v))
+                elif v.startswith("y1"):
+                    print("背景取色" if v[8]=="b" else "装饰取色",
+                          " ".join("#"+v[i:i+6].upper() for i in range(9,len(v),6)))
+        print("构图参考（按实测尺寸判断，不按名称轮用）："+"、".join(lib.values()))
+        print("先做专属方案，用 plan <项目> --check 预检后再生图。")
+        return layouts
     available = [k for k in lib if k not in used]
     def labels(items):
         return "、".join(f"{lib.get(k,'自定义')}[{k}]" for k in items) or "无"
@@ -74,7 +91,7 @@ def _fingerprint(note):
 
 
 class Batch:
-    def __init__(self, root, route, batch, selected=None, partial=None, cloud=None):
+    def __init__(self, root, route, batch, selected=None, partial=None, cloud=None, draft=False):
         root = Path(root).resolve()
         self.out = (root / batch.get("out_root", ".")).resolve() if route == "ppt" else root
         self.source = project_source(root, route)
@@ -83,10 +100,30 @@ class Batch:
         self.todo, self.additions, seen = {}, set(), {}
         used = self.cloud.read().get(self.source, set())
         lib = catalog(route)
+        if route == "ppt":
+            import ppt_visual
+            slides, ratio = ppt_visual.load_slides(root, batch)
+            if draft:
+                describe(route, self.source, {self.source:used})
         for i, note in enumerate(batch["notes"],1):
             if selected is not None and i not in selected:
                 continue
-            ids = keys(route, note)
+            if route == "ppt":
+                try:
+                    ids = ppt_visual.design(root, batch, note, slides, ratio, draft)
+                except (KeyError, ValueError, IndexError, OSError) as e:
+                    raise SystemExit(f"笔记{i:02d} 排版或装饰不完整：{e}")
+                for k in ids:
+                    if k.startswith("g"):
+                        lib[k] = ppt_visual.label(k)
+                    elif k.startswith("a1"):
+                        lib[k] = "同一张背景或装饰图"
+                    elif VISUAL.fullmatch(k):
+                        lib[k] = "相同视觉方案"
+                    elif k.startswith("y1"):
+                        lib[k] = "相同的素材取色"
+            else:
+                ids = keys(route, note)
             for k in sorted(ids):
                 if k in seen:
                     raise SystemExit(f"同批模板重复：笔记{seen[k]:02d}和笔记{i:02d}均用 {lib.get(k,k)}。")
@@ -102,12 +139,16 @@ class Batch:
                         or not partial <= set(range(1, len(note["images"])+1))):
                     raise SystemExit("局部修图仅限已生成的原笔记和原模板。新笔记请完整生成。")
             elif ids & used:
-                if old == token and ids <= used and (folder/"01.png").exists() and (folder/"预览.jpg").exists():
+                if (old.get("source")==self.source and old.get("number")==i and
+                        old.get("note")==token["note"] and (old==token or
+                        (draft and ids <= set(old.get("keys",[])))) and ids <= used
+                        and (folder/"01.png").exists() and (folder/"预览.jpg").exists()):
                     print(f"笔记{i:02d} 已生成，保留原文件。")
                     continue
                 conflict = "、".join(lib.get(k,k) for k in sorted(ids & used))
                 raise SystemExit(f"笔记{i:02d} 已用过模板 {conflict}，请用 memory 选未用模板。")
             else:
+                check_colors(used | self.additions, ids)
                 self.additions.update(ids)
             self.todo[i] = token
 

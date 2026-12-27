@@ -7,7 +7,7 @@
   run.py new <资料或PPT>... [--route material|ppt] [--name 名称]
                                        建项目 + 入库：自动判断路线；资料 → 盘点；PPT → 转图 + 配套资料 + 总览
   run.py facts <项目>                  核对《资料卡.md》里卖点的数字能不能在资料文字里找到
-  run.py plan <项目>                   规划表.csv → batch.json
+  run.py plan <项目> [--check]         规划表.csv → batch.json，--check 只查尺寸和配色
   run.py build <项目> [--only 3,5] [--img 1,4]   出图（按路线调用原出图脚本）
   run.py qa <项目>                     质检，写《质检报告.md》
   run.py deliver <项目>                汇总交付：每篇标题 / 正文 / 标签 / 张数 + 封面总览

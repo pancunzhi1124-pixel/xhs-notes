@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 from uuid import uuid4
 
+from visual_codes import check_colors
+
 REMOTE = "https://github.com/pancunzhi1124-pixel/xhs-notes-memory.git"
 INDEX = "used.v1"
 MARKER = "xhs-notes/1"
@@ -80,6 +82,7 @@ class Cloud:
                 for key, values in additions.items():
                     if records.get(key, set()) & values:
                         raise SystemExit("模板已在其他批次使用，未交付重复图片。请重新查询模板记忆。")
+                    check_colors(records.get(key, set()), values)
                     records.setdefault(key, set()).update(values)
                 _git(d, "read-tree", parent)
                 blob = _git(d, "hash-object", "-w", "--stdin", data=encode(records)).decode().strip()

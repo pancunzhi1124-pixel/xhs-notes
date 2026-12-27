@@ -1,4 +1,5 @@
 """Local Git only. Run with python -B -I tests/test_cloud_index.py."""
+from base64 import b32encode
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -71,7 +72,7 @@ class CloudIndexTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "main"), head)
         self.assertEqual(self.b.read(), expected)
 
-    def race(self, second):
+    def race(self, second, first_code="p14"):
         # Both machines read the very same parent. The second push runs only
         # after the first was accepted, deterministically exercising stale data.
         ready = Barrier(2, timeout=30)
@@ -97,7 +98,7 @@ class CloudIndexTests(unittest.TestCase):
                     pushed.set()
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            left = pool.submit(writer, self.a, True, "p14")
+            left = pool.submit(writer, self.a, True, first_code)
             right = pool.submit(writer, self.b, False, second)
             left.result(timeout=60)
             self.assertEqual(len(initial_heads), 2)
@@ -114,6 +115,19 @@ class CloudIndexTests(unittest.TestCase):
             self.race("p14")
         self.assertEqual(self.a.read(), {DECK: {"p14"}})
         self.assertEqual(self.git("rev-list", "--count", "main"), "2")
+
+    def test_concurrent_distinct_layouts_cannot_reuse_palette(self):
+        first = "z1111111" + "a" * 24
+        second = "z1222222" + "a" * 24
+        with self.assertRaisesRegex(SystemExit, "配色"):
+            self.race(second, first_code=first)
+        self.assertEqual(self.a.read(), {DECK: {first}})
+        self.assertEqual(self.git("rev-list", "--count", "main"), "2")
+        # Change all four RGB colors, preserving the second layout and style.
+        changed = "z1222222" + b32encode(b"\xff" * 12 + b"\0" * 3).decode("ascii").lower()
+        self.b.add({DECK: {changed}})
+        self.assertEqual(self.a.read(), {DECK: {first, changed}})
+        self.assertEqual(self.git("rev-list", "--count", "main"), "3")
 
     def test_bad_remote_rejected_without_repair_or_overwrite(self):
         bad = [b"", b"unknown/2\n", b"xhs-notes/1\n\xff\n",

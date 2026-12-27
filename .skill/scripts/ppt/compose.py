@@ -19,15 +19,20 @@ spec.json:
   ]
 }
 各版式字段见 references/ppt/batch-schema.md。
+无字底图和透明装饰可放在项目 art/ 下，随全局或单图 style 指定：
+  {"art_bg":"art/paper.png","decorations":[{"src":"art/leaf.png","box":[20,24,110,96]}]}
+先铺底图，再叠装饰，最后排版原页和标题。doc 和 scene 不加这些素材。
 """
+from contextvars import ContextVar
 import glob
 import json
 import os
+from pathlib import Path
 import re
 import sys
 
 import sys as _s, pathlib as _p; _s.path.insert(0, str(_p.Path(__file__).resolve().parents[2] / ".deps"))  # setup 装的依赖（python3 -I 也能找到）
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
 for _st in (sys.stdout, sys.stderr):   # Windows 控制台 / 管道默认 GBK：统一输出 UTF-8，打印 ✅ ❌ 不报错
     try:
@@ -100,6 +105,7 @@ DEFAULT_STYLE = {
     "line": "",               # 分隔线/点缀线，默认取 accent
 }
 ST = dict(DEFAULT_STYLE)
+_MEASURED_SLOTS = ContextVar("measured_slots", default=None)
 
 
 def _resolve_font(family):
@@ -181,6 +187,10 @@ def rounded(img, r):
 def paste_card(canvas, path, box, radius=16, border=None, shadow=True):
     """把一页幻灯片按 cover 方式填进 box=(x, y, w, h)，带白边框、圆角和投影。"""
     x, y, w, h = [int(round(v)) for v in box]
+    slots = _MEASURED_SLOTS.get()
+    if slots is not None:
+        slots.append((x, y, w, h))
+        return
     if border is None:
         border = int(ST.get("border", 0))
     if ST.get("radius") is not None:
@@ -231,7 +241,7 @@ def gradient_canvas():
     return c
 
 
-def soft_canvas():
+def _base_canvas():
     tex = ST.get("texture", "gradient")
     if tex == "gradient":
         return gradient_canvas()
@@ -248,6 +258,68 @@ def soft_canvas():
             for x in range((y // 28) % 2 * 14, W, 28):
                 d.ellipse((x, y, x + 3, y + 3), fill=mix(color("bg"), (0, 0, 0), 0.07))
     return c
+
+
+def art_path(root, src):
+    """Resolve an existing local art file relative to the project, never the CWD."""
+    if not root or not isinstance(src, str) or ":" in src or "\x00" in src:
+        raise ValueError("请指定项目目录和 art/ 下的本地素材相对路径")
+    parts = src.replace("\\", "/").split("/")
+    if (len(parts) < 2 or parts[0] != "art" or
+            any(not p or p.endswith((" ", ".")) for p in parts) or
+            Path(parts[-1]).suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}):
+        raise ValueError("素材仅支持项目 art/ 下的 PNG、JPEG 或 WebP 文件")
+    project = Path(root).resolve()
+    path = project
+    try:
+        for part in parts:
+            path = path / part
+            if path.is_symlink() or getattr(path.lstat(), "st_reparse_tag", 0):
+                raise ValueError("素材路径不能包含符号链接或目录联接")
+        path = path.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError(f"素材文件不可用：{src}") from exc
+    if not path.is_relative_to(project / "art") or not path.is_file():
+        raise ValueError("素材须为项目 art/ 目录内的文件")
+    return path
+
+
+def _art_image(src):
+    path = art_path(ST.get("_project_root"), src)
+    try:
+        with Image.open(path, formats=("PNG", "JPEG", "WEBP")) as image:
+            return ImageOps.exif_transpose(image).convert("RGBA")
+    except OSError as exc:
+        raise ValueError(f"素材图片无法解码：{src}") from exc
+
+
+def soft_canvas():
+    """Draw only behind the existing page, text and card layers."""
+    if _MEASURED_SLOTS.get() is not None:
+        return Image.new("RGB", (W, H))
+    canvas = _base_canvas()
+    if ST.get("art_bg") is not None:
+        bg = ImageOps.fit(_art_image(ST["art_bg"]), (W, H), method=Image.LANCZOS)
+        canvas.paste(bg, (0, 0), bg)
+    decorations = ST.get("decorations", [])
+    if not isinstance(decorations, list):
+        raise ValueError("decorations 须为数组")
+    for item in decorations:
+        box = item.get("box") if isinstance(item, dict) else None
+        if not isinstance(box, list) or len(box) != 4 or any(type(n) is not int for n in box):
+            raise ValueError("装饰 box 须为整数像素 [x,y,w,h]")
+        x, y, w, h = box
+        if min(x, y) < 0 or min(w, h) < 1 or x+w > W or y+h > H:
+            raise ValueError(f"装饰 box 须在 {W}×{H} 画布内且宽高为正")
+        image = _art_image(item.get("src"))
+        lo, hi = image.getchannel("A").getextrema()
+        if lo == 255 or hi == 0:
+            raise ValueError(f"装饰须有可见内容及透明区域：{item['src']}")
+        scale = min(w / image.width, h / image.height)
+        size = tuple(max(1, round(n * scale)) for n in image.size)
+        image = image.resize(size, Image.LANCZOS)
+        canvas.paste(image, (x + (w-image.width)//2, y + (h-image.height)//2), image)
+    return canvas
 
 
 def frame_card(c, box, r=28):
@@ -418,9 +490,8 @@ def lay_free(spec, slides, ratio, brand):
 
 
 def lay_hero(spec, slides, ratio, brand):
-    """首图·横排大标题：顶部主题大字（写全，可用 \\n 分两行）+ 可选辅助小字 + 封面大图 + 下方 0–6 张小图（2 列）。"""
+    """标题 + 主图 + 0–6 张小图。main_width 和 small_width 可指定每张主、小图的像素宽度。"""
     c = soft_canvas()
-    m = 34
     y = cover_title(c, spec, M_OUT + 20) - TITLE_GAP + 8
     pages = spec["pages"]
     x0, x1 = M_OUT, W - M_OUT
@@ -428,15 +499,28 @@ def lay_hero(spec, slides, ratio, brand):
     g = 22
     rows = (len(small) + 1) // 2
     bottom = H - M_OUT
-    sw = (x1 - x0 - g) / 2
+
+    def width(name, limit):
+        if name not in spec:
+            return limit
+        value = spec[name]
+        if type(value) is not int or value < 1 or value > limit:
+            raise ValueError(f"{name} 须为正整数且不能超出当前版面可用宽度 {max(0, int(limit))} px")
+        return value
+
+    sw = width("small_width", (x1 - x0 - g) / 2)
     sh = sw / ratio
-    big_w = min(x1 - x0, (bottom - y - rows * (sh + g)) * ratio)
+    left = (W - (2 * sw + g)) / 2
+    big_w = width("main_width", min(x1 - x0, (bottom - y - rows * (sh + g)) * ratio))
     big_h = big_w / ratio
+    if "main_width" in spec or "small_width" in spec:
+        if min(round(big_w), round(big_h)) < 1 or (rows and round(sh) < 1):
+            raise ValueError("标题与图片尺寸无法在当前画布内排下")
     y += (bottom - y - big_h - rows * (sh + g)) / 2   # 整块垂直居中
     paste_card(c, slides[pages[0] - 1], ((W - big_w) / 2, y, big_w, big_h), radius=16)
     yy = y + big_h + g
     for i, p in enumerate(small):
-        paste_card(c, slides[p - 1], (x0 + (i % 2) * (sw + g), yy + (i // 2) * (sh + g), sw, sh), radius=12)
+        paste_card(c, slides[p - 1], (left + (i % 2) * (sw + g), yy + (i // 2) * (sh + g), sw, sh), radius=12)
     return c
 
 
@@ -550,9 +634,9 @@ def lay_strip(spec, slides, ratio, brand):
 
 def lay_doc(spec, slides, ratio, brand):
     """资料页（教案/逐字稿等）：一页文档大图居中，带阴影，不加字。spec["file"] 为该页 PNG。"""
-    c = soft_canvas()
-    src = Image.open(spec["file"])
-    r = src.width / src.height
+    c = _base_canvas()
+    with Image.open(spec["file"]) as src:
+        r = src.width / src.height
     m = 48
     h = H - 2 * m
     w = h * r
@@ -580,10 +664,10 @@ def load_layout(name):
     """版式模板：按文件名（英文）或模板里的 "name"（中文名）找。"""
     p = os.path.join(LAYOUT_DIR, name + ".json")
     if os.path.exists(p):
-        return json.load(open(p, encoding="utf-8"))
+        return json.loads(Path(p).read_text(encoding="utf-8"))
     for f in sorted(os.listdir(LAYOUT_DIR)):
         if f.endswith(".json"):
-            tpl = json.load(open(os.path.join(LAYOUT_DIR, f), encoding="utf-8"))
+            tpl = json.loads((Path(LAYOUT_DIR) / f).read_text(encoding="utf-8"))
             if tpl.get("name") == name:
                 return tpl
     sys.exit(f"没有版式模板「{name}」（见 {LAYOUT_DIR}）")
@@ -592,7 +676,7 @@ def load_layout(name):
 def scenes_for(category):
     """按品类从场景库挑场景（scenes.json 的 categories 字段）。"""
     reg_path = os.path.join(SCENE_DIR, "scenes.json")
-    reg = json.load(open(reg_path, encoding="utf-8")) if os.path.exists(reg_path) else {}
+    reg = json.loads(Path(reg_path).read_text(encoding="utf-8")) if os.path.exists(reg_path) else {}
     return [k for k, v in reg.items() if category in v.get("categories", [])]
 
 
@@ -711,7 +795,7 @@ def load_scene(scene, quad_src=None, zoom=1.0, front=None):
     front: 挡在屏幕前要保留的物体（挂钟、人头），原图像素坐标的多边形列表。
     zoom>1 时以屏幕为中心裁近，让 PPT 在画面里更大（建议 1.0–1.3）。"""
     reg_path = os.path.join(SCENE_DIR, "scenes.json")
-    reg = json.load(open(reg_path, encoding="utf-8")) if os.path.exists(reg_path) else {}
+    reg = json.loads(Path(reg_path).read_text(encoding="utf-8")) if os.path.exists(reg_path) else {}
     if scene in reg:
         info = reg[scene]
         path = os.path.join(SCENE_DIR, info["file"])
@@ -857,7 +941,24 @@ def render(im, spec, slides, ratio):
     ST.update(DEFAULT_STYLE)
     ST.update(spec.get("style", {}))
     ST.update(im.get("style", {}))
+    ST["_project_root"] = spec.get("_project_root")
     return LAYOUTS[im["layout"]](im, slides, ratio, spec.get("brand"))
+
+
+def measure_slots(im, spec, slides, ratio):
+    """Collect actual slide boxes in paint order, without loading slide or art files."""
+    if im["layout"] in ("doc", "scene"):
+        return []
+    previous = ST.copy()
+    slots = []
+    token = _MEASURED_SLOTS.set(slots)
+    try:
+        render(im, spec, slides, ratio)
+        return slots
+    finally:
+        _MEASURED_SLOTS.reset(token)
+        ST.clear()
+        ST.update(previous)
 
 
 def check_scene(path, quad, out):
@@ -896,10 +997,11 @@ def main():
         v = [float(x) for x in sys.argv[3].split(",")]
         check_scene(sys.argv[2], [v[i:i + 2] for i in range(0, 8, 2)], sys.argv[4])
         return
-    spec = json.load(open(sys.argv[1], encoding="utf-8"))
+    spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    spec["_project_root"] = Path(sys.argv[1]).resolve().parent
     slides = load_slides(spec["slides_dir"])
-    first = Image.open(slides[0])
-    ratio = first.width / first.height
+    with Image.open(slides[0]) as first:
+        ratio = first.width / first.height
     os.makedirs(spec["out_dir"], exist_ok=True)
     outs = []
     for i, im in enumerate(spec["images"], 1):
