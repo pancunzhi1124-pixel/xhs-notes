@@ -14,6 +14,8 @@
   run.py more <项目>                   补笔记前：列出用过的封面类型、角度、资料页、标题
   run.py upload feishu <项目> [--dry-run|--replace 1,4|--update-text 1,3]
   run.py upload workbench <项目>       生成工作台上传清单（实际上传由 agent 按 工作台上传.md 调流量蜂 MCP）
+  run.py memory [项目或素材] [--route ppt|material] [--count N]  查云端已用和未用模板
+  run.py new --last                    沿用本机最近的原素材，新建独立批次
   run.py theme                         列出可选主题 / 已沉淀的模板
   run.py target [feishu|workbench|none] 查看 / 设置发布目标（首次使用时引导）：
          target feishu --url <多维表格链接> | --create [--name 名称]    飞书多维表格（只发小红书）
@@ -365,6 +367,63 @@ def ppt_sources(inputs):
     return main[0], mats, files
 
 
+def memory(a):
+    import argparse
+    import paths
+    import template_memory as tm
+    parser = argparse.ArgumentParser(description="查询私有模板记忆，不写入")
+    parser.add_argument("source", nargs="?")
+    parser.add_argument("--route", choices=["ppt","material"])
+    parser.add_argument("--count", type=int, default=0)
+    args = parser.parse_args(a)
+    if not args.source:
+        recent = tm.last()
+        project = Path(recent["project"])
+        if not recent["project"] or not (project/"project.json").exists():
+            items = recent["sources"]
+            args.route = args.route or recent["route"]
+        else:
+            items = None
+    else:
+        project = paths.source(args.source).resolve()
+        if not project.exists():
+            project = paths.project(args.source)
+        items = None if (project/"project.json").is_file() else [str(project)]
+    if items is None:
+        route = paths.route_of(project)
+        entries = [(project.name, tm.project_source(project, route))]
+    else:
+        decks = deck_files(items)
+        route = args.route or ("ppt" if decks else detect(items)[0])
+        if route == "ppt" and decks:
+            entries = [(p.name, tm.source(dict(route=route, sources=[str(p)], main=str(p)))) for p in decks]
+        else:
+            main = ppt_sources(items)[0] if route == "ppt" else None
+            entries = [(Path(items[0]).name, tm.source(dict(route=route,sources=items,main=main)))]
+    records = tm.Cloud().read()
+    for label, key in entries:
+        print(label, "·", key[:8])
+        tm.describe(route, key, records, args.count)
+
+
+def deck_files(inputs):
+    return [f for f in list_files(inputs) if f.suffix.lower() in PPT_EXT and not f.name.startswith("~$")]
+
+
+def fresh_project(name):
+    import paths
+    base = paths.new_project(name)
+    proj = base
+    i = 1
+    while True:
+        try:
+            proj.mkdir(parents=True, exist_ok=False)
+            return proj
+        except FileExistsError:
+            i += 1
+            proj = base.with_name(base.name + f"_{i:02d}")
+
+
 def new(a):
     import paths
     route = None
@@ -379,20 +438,49 @@ def new(a):
         a = a[:k] + a[k + 2:]
     if not a:
         sys.exit("用法：run.py new <资料或PPT>... [--route material|ppt] [--name 名称]")
-    srcs = [str(paths.source(x)) for x in a]
+    import template_memory as tm
+    if a == ["--last"]:
+        recent = tm.last()
+        route, a = route or recent["route"], recent["sources"]
+    srcs = [str(paths.source(x).resolve()) for x in a]
     for s in srcs:
         if not Path(s).exists():
             sys.exit(f"❌ 找不到 {s}")
     auto, why = detect(srcs)
     reason = f"用户指定：{route}" if route else f"自动判断：{why}"
-    route = route or auto
+    route = route or ("ppt" if deck_files(srcs) else auto)
     if route == "ppt":
+        decks = deck_files(srcs)
+        if len(decks) > 1:
+            # Separate projects prevent notes or companions spilling into another deck.
+            from collections import Counter
+            counts = Counter(p.parent for p in decks)
+            sources = list_files(srcs)
+            seen = set()
+            for deck in decks:
+                key = tm.source({"route":"ppt", "sources":[str(deck)], "main":str(deck)})
+                if key in seen:
+                    print(f"同一内容在本批已出现，跳过 {deck.name}")
+                    continue
+                seen.add(key)
+                companions = [str(f) for f in sources if f.parent == deck.parent and
+                              f.suffix.lower() in DOC_EXT and not f.name.startswith("~$") and
+                              (counts[deck.parent] == 1 or f.stem.startswith(deck.stem)) and
+                              (any(w in f.name for w in MAT_WORDS) or
+                               (f.suffix.lower()==".pdf" and f.stem==deck.stem))]
+                label = (name + "_" if name else "") + ppt_name(deck.stem)
+                new([str(deck), *companions, "--route", "ppt", "--name", label])
+            tm.remember(None, {"route":route, "sources":srcs})
+            return
         main, mats, files = ppt_sources(srcs)
+        if decks and (not main or main.suffix.lower() != ".pdf" or
+                      main.stem.replace("图片版", "").strip(" -_（）()") != decks[0].stem):
+            main = decks[0]
+        mats = {k:v for k,v in mats.items() if v != main}
         if not main:
             sys.exit("❌ 没找到 PPT 本体（.pptx / .ppt / .key / PDF / 页面图片文件夹）")
         name = name or ppt_name(main.stem if main.is_file() else main.name)
-        proj = paths.new_project(name)
-        proj.mkdir(parents=True, exist_ok=True)
+        proj = fresh_project(name)
         print(f"项目目录: {proj}\n路线：PPT 笔记（{reason}）\n主 PPT：{main}", flush=True)
         call([script("ppt", "ppt_to_slides.py"), main, proj / "slides"])
         for w, f in mats.items():
@@ -404,12 +492,17 @@ def new(a):
                 "materials": {k: str(v) for k, v in mats.items()}, "skipped": skipped, "created": str(date.today())}
     else:
         name = name or Path(srcs[0]).stem
-        proj = paths.new_project(name)
+        proj = fresh_project(name)
         print(f"路线：资料笔记（{reason}）", flush=True)
         call([script("material", "prepare.py"), *srcs, "--out", str(proj)])
         info = {"route": "material", "reason": reason, "sources": srcs, "created": str(date.today())}
+    if route == "ppt" and decks:
+        info["identity_main"] = str(decks[0])
+    info["content_id"] = tm.source(info)
     (proj / "project.json").write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
     write_templates(proj, route)
+    tm.remember(proj, info)
+    tm.describe(route, info["content_id"], tm.Cloud().read())
     print(f"✓ 项目：{proj}")
     say_next("读总览（资料：thumbs/；PPT：总览.jpg）→ 填《资料卡.md》→ run.py facts → 写《规划.md》+《规划表.csv》给用户确认")
 
@@ -551,6 +644,7 @@ def more(a):
     import paths
     proj = paths.project(a[0])
     route = paths.route_of(proj)
+    memory([str(proj)])
     rec = proj / "记录.json"
     bp = proj / "batch.json"
     used = []
@@ -562,10 +656,13 @@ def more(a):
             c = n.get("cover", {})
             used.append({"笔记": f"笔记{i:02d}", "封面": c.get("layout"), "标题": n.get("title"),
                          "页码": c.get("pages", []) + n.get("display_pages", [])[:6], "展示": n.get("display")})
+    done = {p.name for p in proj.glob("笔记[0-9][0-9]") if (p/"01.png").exists()}
     for u in used:
-        print(json.dumps(u, ensure_ascii=False))
-    n = len(sorted(proj.glob("笔记[0-9][0-9]")))
-    print(f"\n已有 {n} 篇；补的从 笔记{n + 1:02d} 开始。换没用过的资料页 / 页码、标题和封面文案；出单的那几篇的封面类型和角度多做（M12）。")
+        if u.get("笔记") in done:
+            print(json.dumps(u, ensure_ascii=False))
+    planned = len(json.loads(bp.read_text(encoding="utf-8")).get("notes", [])) if bp.exists() else 0
+    n = max([planned] + [int(k[2:]) for k in done])
+    print(f"\n已有 {len(done)} 篇；补的从 笔记{n + 1:02d} 开始。换没用过的资料页 / 页码、标题和封面文案；同素材只选云端未使用的模板。")
     say_next("在规划表.csv 末尾追加新篇 → 给用户确认 → run.py plan → run.py build <项目>" + (" --only <新篇号>" if route == "material" else ""))
 
 
@@ -603,7 +700,7 @@ def theme(a):
 
 
 CMDS = {"setup": setup, "doctor": doctor, "prefs": prefs_cmd, "new": new, "facts": facts, "plan": plan_cmd,
-        "build": build, "qa": qa_cmd, "deliver": deliver, "more": more, "upload": upload, "theme": theme,
+        "build": build, "qa": qa_cmd, "deliver": deliver, "more": more, "upload": upload, "theme": theme, "memory": memory,
         "target": target}
 
 if __name__ == "__main__":

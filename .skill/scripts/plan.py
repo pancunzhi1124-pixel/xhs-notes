@@ -183,8 +183,6 @@ def main(a):
         rows = [r for r in csv.DictReader(f) if any((v or "").strip() for v in r.values())]
     bp = proj / "batch.json"
     old = json.loads(bp.read_text(encoding="utf-8")) if bp.exists() else {}
-    if bp.exists():
-        shutil.copy(bp, proj / "batch.bak.json")
     if route == "ppt":
         batch = {k: v for k, v in old.items() if k != "notes"} or {"slides_dir": "slides", "out_root": ".", "style": {}}
         mats = {d.name: f"materials/{d.name}" for d in sorted((proj / "materials").glob("*")) if d.is_dir()}
@@ -194,6 +192,10 @@ def main(a):
     else:
         batch = {k: v for k, v in old.items() if k != "notes"} or {"scale": 2, "style": {"hand": "09", "hl": "yellow"}}
         batch["notes"] = [material_note(r, i) for i, r in enumerate(rows, 1)]
+    from template_memory import Batch
+    Batch(proj, route, batch)
+    if bp.exists():
+        shutil.copy(bp, proj / "batch.bak.json")
     bp.write_text(json.dumps(batch, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"✓ {len(rows)} 篇 → {bp}" + ("（旧的已备份为 batch.bak.json）" if old else ""))
     pyc = "python" if os.name == "nt" else "python3"

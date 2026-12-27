@@ -264,7 +264,7 @@ if __name__ == "__main__":
     srcs = [str(source(a)) for a in args]
     if out is None:
         out = new_project(Path(srcs[0]).stem)
-    elif "/" not in out:
+    elif not Path(out).is_absolute() and Path(out).name == out:
         out = OUTPUT / out if out[:4].isdigit() else new_project(out)
     out = Path(out).expanduser()
     print(f"项目目录: {out}")

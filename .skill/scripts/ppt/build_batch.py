@@ -25,6 +25,9 @@ for _st in (sys.stdout, sys.stderr):   # Windows 控制台 / 管道默认 GBK：
         pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+from template_memory import Batch
+
 _spec = importlib.util.spec_from_file_location("compose", os.path.join(HERE, "compose.py"))
 compose = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(compose)
@@ -111,6 +114,7 @@ def main():
     slides = compose.load_slides(batch["slides_dir"])
     all_errs = {}
     BATCH.update(batch)
+    memory = Batch(here, "ppt", batch)
     for note in batch["notes"]:
         note["images"] = expand(note, len(slides))
     for i, note in enumerate(batch["notes"], 1):
@@ -127,23 +131,26 @@ def main():
     first = Image.open(slides[0])
     ratio = first.width / first.height
     report = []
-    for i, note in enumerate(batch["notes"], 1):
-        out = os.path.join(batch["out_root"], f"笔记{i:02d}")
-        os.makedirs(out, exist_ok=True)
-        paths = []
-        for j, im in enumerate(note["images"], 1):
-            im = dict(im, style={**note.get("style", {}), **im.get("style", {})})  # 篇级 style 覆盖全局
-            img = compose.render(im, batch, slides, ratio)
-            p = os.path.join(out, f"{j:02d}.png")
-            img.save(p, optimize=True)
-            paths.append(p)
-        tags = "".join("#" + t for t in note["tags"])
-        json.dump({"标题": note["title"], "正文": note["body"], "标签": tags},
-                  open(os.path.join(out, "note.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-        with open(os.path.join(out, "文案.md"), "w", encoding="utf-8") as f:
-            f.write(f"# {note['title']}\n\n{note['body']}\n\n{tags}\n")
-        sheet(paths, os.path.join(out, "预览.jpg"), cols=min(len(paths), 5), w=260)
-        report.append({"dir": out, "images": len(paths), "title": note["title"]})
+    with memory.stage() as staging:
+        for i, note in enumerate(batch["notes"], 1):
+            if i not in memory.todo:
+                continue
+            out = os.path.join(staging, f"笔记{i:02d}")
+            os.makedirs(out, exist_ok=True)
+            paths = []
+            for j, im in enumerate(note["images"], 1):
+                im = dict(im, style={**note.get("style", {}), **im.get("style", {})})  # 篇级 style 覆盖全局
+                img = compose.render(im, batch, slides, ratio)
+                p = os.path.join(out, f"{j:02d}.png")
+                img.save(p, optimize=True)
+                paths.append(p)
+            tags = "".join("#" + t for t in note["tags"])
+            json.dump({"标题": note["title"], "正文": note["body"], "标签": tags},
+                      open(os.path.join(out, "note.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+            with open(os.path.join(out, "文案.md"), "w", encoding="utf-8") as f:
+                f.write(f"# {note['title']}\n\n{note['body']}\n\n{tags}\n")
+            sheet(paths, os.path.join(out, "预览.jpg"), cols=min(len(paths), 5), w=260)
+            report.append({"dir": str(memory.out / f"笔记{i:02d}"), "images": len(paths), "title": note["title"]})
     print(json.dumps({"ok": True, "notes": report}, ensure_ascii=False, indent=1))
 
 

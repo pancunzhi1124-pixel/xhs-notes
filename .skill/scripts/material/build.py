@@ -1184,46 +1184,54 @@ def build(batch_path, only=None, imgs=None):
             for k, v in json.loads(lp.read_text(encoding="utf-8")).items():
                 if isinstance(v, dict) and v.get("status") in ("uploaded", "partial"):
                     uploaded[k] = label
-    jobs = []
-    for i, note in enumerate(batch["notes"], 1):
+    from template_memory import Batch
+    selected = set()
+    for i in range(1, len(batch["notes"])+1):
         if only and i not in only:
             continue
-        nd = root / f"笔记{i:02d}"
         if f"笔记{i:02d}" in uploaded:
-            print(f"⏭  笔记{i:02d} 已上传过（{uploaded[f'笔记{i:02d}']}），不覆盖；要改就先和用户确认，把上传记录里这一篇的 status 改成 replacing 再出图，出完用 upload_batch.py --replace 原地替换飞书里的图")
+            print(f"跳过已上传的笔记{i:02d}，保留原图。")
             continue
-        nd.mkdir(exist_ok=True)
-        if not imgs:
-            for old in nd.glob("[0-9][0-9].png"):
-                old.unlink()
-        for k, spec in enumerate(note["images"], 1):
-            if imgs and k not in imgs:
+        selected.add(i)
+    if not selected:
+        return
+    memory = Batch(root, "material", batch, selected, imgs)
+    with memory.stage() as staging:
+        jobs = []
+        for i, note in enumerate(batch["notes"], 1):
+            if only and i not in only:
                 continue
-            jobs.append((spec, nd / f"{k:02d}.png"))
-        meta = {"标题": note["标题"], "正文": note["正文"], "标签": note["标签"]}
-        (nd / "note.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
-        (nd / "文案.md").write_text(f"# {note['标题']}\n\n{note['正文']}\n\n{note['标签']}\n", encoding="utf-8")
+            if i not in memory.todo:
+                continue
+            nd = staging / f"笔记{i:02d}"
+            for k, spec in enumerate(note["images"], 1):
+                if imgs and k not in imgs:
+                    continue
+                jobs.append((spec, nd / f"{k:02d}.png"))
+            meta = {"标题": note["标题"], "正文": note["正文"], "标签": note["标签"]}
+            (nd / "note.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+            (nd / "文案.md").write_text(f"# {note['标题']}\n\n{note['正文']}\n\n{note['标签']}\n", encoding="utf-8")
 
-    # 用进程不用线程：资料页 raw 模式会临时改画布尺寸 W/H（模块全局），线程间会串
-    with ProcessPoolExecutor(max_workers=4) as ex:
-        for png in ex.map(_one, [(spec, ctx, png) for spec, png in jobs]):
-            print("  ✓", png.relative_to(root))
-    record = []
-    for i, note in enumerate(batch["notes"], 1):
+        # 用进程不用线程：资料页 raw 模式会临时改画布尺寸 W/H（模块全局），线程间会串
+        with ProcessPoolExecutor(max_workers=4) as ex:
+            for png in ex.map(_one, [(spec, ctx, png) for spec, png in jobs]):
+                print("  ✓", png.relative_to(staging))
+
+        for i in memory.todo:
+            nd = staging / f"笔记{i:02d}"
+            pngs = sorted(nd.glob("[0-9][0-9].png"))
+            preview(pngs, nd / "预览.jpg")
+    ledger = root / "记录.json"
+    previous = json.loads(ledger.read_text(encoding="utf-8")) if ledger.exists() else []
+    record = {r["笔记"]:r for r in previous if (root / r["笔记"] / "01.png").exists()}
+    for i in memory.todo:
+        note = batch["notes"][i-1]
         refs = []
         for sp in note["images"]:
             refs += [r for r in [sp.get("ref"), sp.get("bg")] + list(sp.get("pages", [])) if isinstance(r, str) and ":" in r]
-        record.append({"笔记": f"笔记{i:02d}", "封面": note.get("封面", note["images"][0].get("type")),
-                       "角度": note.get("角度", ""), "标题": note["标题"], "资料页": refs})
-    (root / "记录.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
-    for i, note in enumerate(batch["notes"], 1):
-        if only and i not in only:
-            continue
-        nd = root / f"笔记{i:02d}"
-        pngs = sorted(nd.glob("[0-9][0-9].png"))
-        if pngs:
-            preview(pngs, nd / "预览.jpg")
-            print(f"笔记{i:02d}  {len(pngs)} 张  「{note['标题']}」 → {nd / '预览.jpg'}")
+        record[f"笔记{i:02d}"] = {"笔记": f"笔记{i:02d}", "封面": note.get("封面", note["images"][0].get("type")),
+                       "角度": note.get("角度", ""), "标题": note["标题"], "资料页": refs}
+    ledger.write_text(json.dumps([record[k] for k in sorted(record)], ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def parse_list(s):
